@@ -83,8 +83,20 @@ class MainActivity : ComponentActivity() {
         Shizuku.addBinderDeadListener(binderDeadListener)
         Shizuku.addRequestPermissionResultListener(permissionResultListener)
 
+        val prefs = getSharedPreferences("turbo3_prefs", MODE_PRIVATE)
+
         setContent {
-            Turbo3Theme {
+            var themeName by rememberSaveable {
+                mutableStateOf(
+                    prefs.getString("theme_style", AppThemeStyle.BANG_LAM.name)
+                        ?: AppThemeStyle.BANG_LAM.name
+                )
+            }
+            val currentTheme = runCatching { AppThemeStyle.valueOf(themeName) }
+                .getOrDefault(AppThemeStyle.BANG_LAM)
+
+            Turbo3Theme(themeStyle = currentTheme) {
+                val colors = TurboColors
                 var screenName by rememberSaveable { mutableStateOf(ActiveScreen.DASHBOARD.name) }
                 val currentScreen = runCatching { ActiveScreen.valueOf(screenName) }
                     .getOrDefault(ActiveScreen.DASHBOARD)
@@ -104,7 +116,7 @@ class MainActivity : ComponentActivity() {
                     screenName = ActiveScreen.DASHBOARD.name
                 }
 
-                Surface(modifier = Modifier.fillMaxSize(), color = TurboBg) {
+                Surface(modifier = Modifier.fillMaxSize(), color = colors.bg) {
                     Crossfade(targetState = currentScreen, label = "screenTransition") { screen ->
                         when (screen) {
                             ActiveScreen.NOTIFICATIONS -> NotificationFixSheet(
@@ -135,6 +147,11 @@ class MainActivity : ComponentActivity() {
                                 snapshot = snapshot,
                                 tweakState = state,
                                 installedLocalPackages = localPackages,
+                                currentTheme = currentTheme,
+                                onSelectTheme = { style ->
+                                    themeName = style.name
+                                    prefs.edit().putString("theme_style", style.name).apply()
+                                },
                                 onRequestPermission = ::promptShizukuOrToast,
                                 onRefreshState = { refreshAll() },
                                 onStatusMessage = ::showToast,
@@ -294,6 +311,7 @@ private fun NotificationFixSheet(
         label = "notifShift"
     )
 
+    val colors = TurboColors
     LiquidBackground(shift = shift) {
         Column(
             modifier = Modifier
@@ -313,12 +331,12 @@ private fun NotificationFixSheet(
                         "Fix trễ thông báo toàn diện",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = TurboText
+                        color = colors.text
                     )
                     Text(
-                        "Doze Whitelist + AutoStart + AppOps + Active Bucket",
+                        "Chống ngủ đông + Tự khởi chạy + Ưu tiên chạy nền",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TurboSubtext
+                        color = colors.subtext
                     )
                 }
                 TextButton(onClick = onBack, enabled = !busy) { Text("Đóng") }
@@ -327,7 +345,7 @@ private fun NotificationFixSheet(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Tìm Messenger, Zalo, Facebook, Bank...") },
+                placeholder = { Text("Tìm Messenger, Zalo, Facebook, Ngân hàng...") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -369,7 +387,7 @@ private fun NotificationFixSheet(
                 items(filteredApps, key = { it.packageName }) { app ->
                     val isWhitelisted = tweakState?.whitelistedPackages?.contains(app.packageName) == true
                     GlassCard(
-                        borderColor = if (isWhitelisted) TurboAccent.copy(alpha = 0.55f) else TurboGlassBorder
+                        borderColor = if (isWhitelisted) colors.accent.copy(alpha = 0.55f) else colors.glassBorder
                     ) {
                         Row(
                             modifier = Modifier
@@ -387,19 +405,19 @@ private fun NotificationFixSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(app.label, fontWeight = FontWeight.SemiBold, color = TurboText)
+                                    Text(app.label, fontWeight = FontWeight.SemiBold, color = colors.text)
                                     if (isWhitelisted) {
                                         Text(
                                             "• Đã tối ưu",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = TurboAccent
+                                            color = colors.accent
                                         )
                                     }
                                 }
                                 Text(
                                     "${app.category} • ${app.packageName}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = TurboSubtext
+                                    color = colors.subtext
                                 )
                             }
                         }
@@ -473,6 +491,7 @@ private fun BloatwareSheet(
         label = "bloatShift"
     )
 
+    val colors = TurboColors
     LiquidBackground(shift = shift) {
         Column(
             modifier = Modifier
@@ -489,15 +508,15 @@ private fun BloatwareSheet(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Bloatware ROM China",
+                        "Ứng dụng rác ROM nội địa",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = TurboText
+                        color = colors.text
                     )
                     Text(
                         "Tự động bỏ qua gói không có trên máy • Hỗ trợ khôi phục lại",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TurboSubtext
+                        color = colors.subtext
                     )
                 }
                 TextButton(onClick = onBack, enabled = !busy) { Text("Đóng") }
@@ -521,9 +540,9 @@ private fun BloatwareSheet(
                     }
 
                     val borderColor = when {
-                        isLocked -> TurboWarm.copy(alpha = 0.45f)
-                        !isDisabled -> TurboAccent.copy(alpha = 0.35f)
-                        else -> TurboGlassBorder
+                        isLocked -> colors.warm.copy(alpha = 0.45f)
+                        !isDisabled -> colors.accent.copy(alpha = 0.35f)
+                        else -> colors.glassBorder
                     }
 
                     GlassCard(borderColor = borderColor) {
@@ -542,12 +561,12 @@ private fun BloatwareSheet(
                                 Text(
                                     "${app.label} • $statusBadge",
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (isLocked) TurboWarm else TurboText
+                                    color = if (isLocked) colors.warm else colors.text
                                 )
                                 Text(
                                     "${app.note} (${app.packageName})",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = TurboSubtext
+                                    color = colors.subtext
                                 )
                             }
                         }

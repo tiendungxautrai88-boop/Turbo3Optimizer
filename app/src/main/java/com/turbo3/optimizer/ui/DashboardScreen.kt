@@ -5,8 +5,12 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,12 +41,15 @@ fun DashboardScreen(
     snapshot: SystemSnapshot?,
     tweakState: DeviceTweakState?,
     installedLocalPackages: Set<String>,
+    currentTheme: AppThemeStyle,
+    onSelectTheme: (AppThemeStyle) -> Unit,
     onRequestPermission: () -> Unit,
     onRefreshState: () -> Unit,
     onStatusMessage: (String) -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenBloatware: () -> Unit
 ) {
+    val colors = TurboColors
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -137,27 +144,86 @@ fun DashboardScreen(
                 ) {
                     Column {
                         Text(
-                            text = "TURBO 3 OPTIMIZER",
+                            text = "TỐI ƯU HÓA TURBO 3",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
-                            color = TurboText
+                            color = colors.text
                         )
                         Text(
                             text = if (snapshot != null) {
-                                "Device: ${snapshot.deviceCodename} • RAM trống: ${snapshot.availableRamMb}/${snapshot.totalRamMb} MB"
+                                "Máy: ${snapshot.deviceCodename} • RAM trống: ${snapshot.availableRamMb}/${snapshot.totalRamMb} MB"
                             } else {
                                 "Đang đọc thông tin thiết bị..."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = TurboSubtext
+                            color = colors.subtext
                         )
                     }
                     if (busy) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
                             strokeWidth = 2.5.dp,
-                            color = TurboAccent
+                            color = colors.accent
                         )
+                    }
+                }
+            }
+
+            // Thanh chọn Chủ đề Kính Lỏng Tiếng Việt
+            item {
+                GlassCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Giao diện Kính Lỏng: ${currentTheme.titleVi}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.accent
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppThemeStyle.entries.forEach { style ->
+                                val p = paletteFor(style)
+                                val isSelected = style == currentTheme
+                                Surface(
+                                    color = if (isSelected) p.accent.copy(alpha = 0.22f) else Color.Transparent,
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelected) p.accent else colors.glassBorder
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { onSelectTheme(style) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(p.accent)
+                                        )
+                                        Text(
+                                            text = style.titleVi,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            color = colors.text
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -165,7 +231,7 @@ fun DashboardScreen(
             // Thẻ trạng thái Shizuku + Nhiệt độ Pin/SoC
             item {
                 val borderColor by animateColorAsState(
-                    targetValue = if (shizukuGranted) TurboAccent.copy(alpha = 0.65f) else TurboWarm.copy(alpha = 0.65f),
+                    targetValue = if (shizukuGranted) colors.accent.copy(alpha = 0.65f) else colors.warm.copy(alpha = 0.65f),
                     animationSpec = tween(400),
                     label = "statusBorder"
                 )
@@ -185,7 +251,7 @@ fun DashboardScreen(
                                     else -> "Shizuku: Chưa kết nối"
                                 },
                                 fontWeight = FontWeight.SemiBold,
-                                color = TurboText
+                                color = colors.text
                             )
                             val batTemp = snapshot?.batteryTempC?.let { "${it}°C" } ?: "--"
                             val maxZone = snapshot?.maxThermalZoneTempC?.let {
@@ -193,11 +259,11 @@ fun DashboardScreen(
                             }.orEmpty()
                             val chargeText = snapshot?.chargeWatts?.let {
                                 String.format(Locale.US, "%.1fW", it)
-                            } ?: "Off"
+                            } ?: "Không sạc"
                             Text(
                                 text = "Pin: ${snapshot?.batteryLevel ?: "--"}% • $batTemp$maxZone • Sạc: $chargeText",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TurboSubtext
+                                color = colors.subtext
                             )
                         }
                         if (!shizukuGranted) {
@@ -222,7 +288,7 @@ fun DashboardScreen(
                     tweakState?.whitelistedPackages?.contains(it.packageName) == true
                 }
 
-                GlassCard(borderColor = TurboAccent.copy(alpha = 0.45f)) {
+                GlassCard(borderColor = colors.accent.copy(alpha = 0.45f)) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -233,14 +299,14 @@ fun DashboardScreen(
                             Text(
                                 text = "Fix trễ thông báo HyperOS China",
                                 fontWeight = FontWeight.Bold,
-                                color = TurboText
+                                color = colors.text
                             )
                             val sub = if (installedNotifApps.isNotEmpty()) {
-                                "Phát hiện ${installedNotifApps.size} app (Messenger, Zalo, FB, Bank...) • Đã whitelist: $whitelistedCount/${installedNotifApps.size}"
+                                "Phát hiện ${installedNotifApps.size} app (Messenger, Zalo, FB, Ngân hàng...) • Đã mở khóa: $whitelistedCount/${installedNotifApps.size}"
                             } else {
-                                "Mở khóa chạy nền, AutoStart & Doze cho Messenger, Zalo, FB, Telegram, Gmail, Ngân hàng..."
+                                "Mở khóa chạy nền, Tự khởi chạy & Ngủ đông cho Messenger, Zalo, FB, Telegram, Gmail, Ngân hàng..."
                             }
-                            Text(sub, style = MaterialTheme.typography.bodySmall, color = TurboSubtext)
+                            Text(sub, style = MaterialTheme.typography.bodySmall, color = colors.subtext)
                         }
 
                         Row(
@@ -414,22 +480,29 @@ fun LiquidBackground(
     shift: Float,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val colors = TurboColors
+    val bgColor by animateColorAsState(targetValue = colors.bg, animationSpec = tween(450), label = "bgAnim")
+    val accentGlow by animateColorAsState(targetValue = colors.accent, animationSpec = tween(450), label = "accentAnim")
+    val warmGlow by animateColorAsState(targetValue = colors.warm, animationSpec = tween(450), label = "warmAnim")
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(TurboBg)
+            .background(bgColor)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val alpha1 = if (colors.isLight) 0.16f else 0.23f
+            val alpha2 = if (colors.isLight) 0.12f else 0.17f
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(TurboAccent.copy(alpha = 0.22f), Color.Transparent),
+                    colors = listOf(accentGlow.copy(alpha = alpha1), Color.Transparent),
                     center = Offset(size.width * (0.18f + 0.52f * shift), size.height * 0.16f),
                     radius = size.width * 0.78f
                 )
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(TurboWarm.copy(alpha = 0.16f), Color.Transparent),
+                    colors = listOf(warmGlow.copy(alpha = alpha2), Color.Transparent),
                     center = Offset(size.width * (0.85f - 0.45f * shift), size.height * 0.80f),
                     radius = size.width * 0.72f
                 )
@@ -445,23 +518,26 @@ private fun SectionLabel(text: String) {
         text = text,
         style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.Bold,
-        color = TurboAccent,
+        color = TurboColors.accent,
         modifier = Modifier.padding(start = 4.dp, top = 4.dp)
     )
 }
 
 @Composable
 fun GlassCard(
-    borderColor: Color = TurboGlassBorder,
+    borderColor: Color? = null,
     content: @Composable () -> Unit
 ) {
+    val colors = TurboColors
+    val actualBorder = borderColor ?: colors.glassBorder
+    val sheen = if (colors.isLight) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f)
     Surface(
-        color = TurboCard,
+        color = colors.card,
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(
             width = 1.dp,
             brush = Brush.linearGradient(
-                colors = listOf(borderColor, Color.White.copy(alpha = 0.06f))
+                colors = listOf(actualBorder, sheen)
             )
         ),
         modifier = Modifier.clip(RoundedCornerShape(18.dp)),
@@ -477,8 +553,9 @@ private fun TweakSwitchCard(
     enabled: Boolean,
     onToggle: (Boolean) -> Unit
 ) {
+    val colors = TurboColors
     val activeBorder by animateColorAsState(
-        targetValue = if (checked) TurboAccent.copy(alpha = 0.55f) else TurboGlassBorder,
+        targetValue = if (checked) colors.accent.copy(alpha = 0.55f) else colors.glassBorder,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "cardBorder"
     )
@@ -491,8 +568,8 @@ private fun TweakSwitchCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(title, fontWeight = FontWeight.SemiBold, color = TurboText)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TurboSubtext)
+                Text(title, fontWeight = FontWeight.SemiBold, color = colors.text)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.subtext)
             }
             Switch(checked = checked, onCheckedChange = onToggle, enabled = enabled)
         }
