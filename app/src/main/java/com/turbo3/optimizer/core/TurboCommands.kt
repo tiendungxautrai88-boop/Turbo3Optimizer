@@ -12,7 +12,7 @@ object TurboCommands {
         val cmd = if (enabled) {
             "cmd package install-existing --user 0 $packageName >/dev/null 2>&1; pm enable --user 0 $packageName"
         } else {
-            "pm disable-user --user 0 $packageName"
+            "pm disable-user --user 0 $packageName || pm uninstall -k --user 0 $packageName"
         }
         return ShizukuHelper.runShellCommand(cmd)
     }
