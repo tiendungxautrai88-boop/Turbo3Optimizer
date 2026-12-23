@@ -14,13 +14,24 @@ object TurboCommands {
         }
 
         if (enabled) {
-            // Khôi phục cả trường hợp bị uninstall --user 0 lẫn bị disable-user
-            ShizukuHelper.runShellCommand("cmd package install-existing --user 0 $pkg || cmd package install-existing $pkg")
-            ShizukuHelper.runShellCommand("pm enable --user 0 $pkg || pm default-state --user 0 $pkg")
+            // Khôi phục toàn diện: install-existing + enable + unsuspend + mở lại AppOps chạy nền
+            ShizukuHelper.runShellCommand(
+                """
+                cmd package install-existing --user 0 $pkg >/dev/null 2>&1 || cmd package install-existing $pkg >/dev/null 2>&1
+                pm enable --user 0 $pkg >/dev/null 2>&1 || pm default-state --user 0 $pkg >/dev/null 2>&1
+                cmd package unsuspend --user 0 $pkg >/dev/null 2>&1 || pm unsuspend --user 0 $pkg >/dev/null 2>&1
+                cmd appops set $pkg RUN_IN_BACKGROUND allow >/dev/null 2>&1
+                cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+                cmd appops set $pkg WAKE_LOCK allow >/dev/null 2>&1
+                cmd appops set $pkg START_FOREGROUND allow >/dev/null 2>&1
+                am set-standby-bucket $pkg active >/dev/null 2>&1
+                echo "RESTORED"
+                """.trimIndent()
+            )
 
             val after = StateChecker.getPackageState(pkg).getOrNull()
             return if (after == PackageState.ENABLED) {
-                Result.success("Đã bật $pkg")
+                Result.success("Đã bật lại $pkg")
             } else {
                 Result.failure(RuntimeException("Không thể bật lại $pkg (có thể gói không có trong ROM gốc)"))
             }
@@ -30,41 +41,48 @@ object TurboCommands {
                 return Result.success("$pkg đã được tắt sẵn")
             }
 
-            // Thử các phương thức tắt/gỡ user 0 theo thứ tự tương thích HyperOS Android 14/15
+            // 1. Thử gỡ / vô hiệu hóa ở cấp PackageManager (User 0)
             val attempts = listOf(
-                "pm disable-user --user 0 $pkg",
-                "cmd package uninstall -k --user 0 $pkg",
+                "pm uninstall --user 0 $pkg",
                 "pm uninstall -k --user 0 $pkg",
-                "pm uninstall --user 0 $pkg"
+                "cmd package uninstall --user 0 $pkg",
+                "cmd package uninstall -k --user 0 $pkg",
+                "pm disable-user --user 0 $pkg",
+                "pm hide --user 0 $pkg"
             )
 
-            var lastErr = "Không thể tắt $pkg"
+            var lastErr = "ROM khóa gỡ trực tiếp"
             for (cmd in attempts) {
                 val res = ShizukuHelper.runShellCommand(cmd)
                 val stateAfter = StateChecker.getPackageState(pkg).getOrNull()
                 if (stateAfter == PackageState.DISABLED || stateAfter == PackageState.UNINSTALLED_OR_MISSING) {
-                    return Result.success("Đã tắt $pkg")
+                    return Result.success("Đã gỡ/tắt hoàn toàn $pkg")
                 }
                 res.exceptionOrNull()?.message?.let { lastErr = it }
             }
 
-            // Fallback cuối cùng: nếu ROM khóa cứng không cho gỡ Joyose/daemon, khóa toàn bộ chạy nền & quyền của gói
-            val restrictRes = ShizukuHelper.runShellCommand(
-                "cmd appops set $pkg RUN_IN_BACKGROUND ignore; " +
-                    "cmd appops set $pkg RUN_ANY_IN_BACKGROUND ignore; " +
-                    "cmd appops set $pkg WAKE_LOCK ignore; " +
-                    "am set-standby-bucket $pkg restricted; " +
-                    "am force-stop $pkg"
+            // 2. Cơ chế Đóng Băng Sâu (Deep Freeze) dành cho HyperOS 1.0/2.0 China khóa DELETE_SYSTEM_APP trên Joyose:
+            // Xóa dữ liệu cấu hình đám mây nhiệt + Suspend gói + Khóa sạch AppOps chạy nền + Restricted Bucket + Force-stop
+            val freezeRes = ShizukuHelper.runShellCommand(
+                """
+                cmd package suspend --user 0 $pkg >/dev/null 2>&1 || pm suspend --user 0 $pkg >/dev/null 2>&1
+                pm clear --user 0 $pkg >/dev/null 2>&1
+                cmd appops set $pkg RUN_IN_BACKGROUND ignore >/dev/null 2>&1
+                cmd appops set $pkg RUN_ANY_IN_BACKGROUND ignore >/dev/null 2>&1
+                cmd appops set $pkg WAKE_LOCK ignore >/dev/null 2>&1
+                cmd appops set $pkg START_FOREGROUND ignore >/dev/null 2>&1
+                cmd appops set $pkg AUTO_START ignore >/dev/null 2>&1 || cmd appops set $pkg 10008 ignore >/dev/null 2>&1
+                am set-standby-bucket $pkg restricted >/dev/null 2>&1 || cmd usagestats set-standby-bucket $pkg restricted >/dev/null 2>&1
+                am force-stop --user 0 $pkg >/dev/null 2>&1 || am force-stop $pkg >/dev/null 2>&1
+                echo "FROZEN_OK"
+                """.trimIndent()
             )
-            return if (pkg == "com.xiaomi.joyose" && restrictRes.isSuccess) {
-                Result.failure(
-                    RuntimeException(
-                        "HyperOS chặn gỡ trực tiếp $pkg; đã ép đóng băng chạy nền (force-stop + restricted). " +
-                            "Chi tiết: $lastErr"
-                    )
-                )
+
+            val afterFreeze = StateChecker.getPackageState(pkg).getOrNull()
+            return if (afterFreeze != PackageState.ENABLED && freezeRes.isSuccess) {
+                Result.success("Đã đóng băng sâu $pkg (vượt khóa bảo vệ HyperOS)")
             } else {
-                Result.failure(RuntimeException(lastErr))
+                Result.failure(RuntimeException("Không thể tắt $pkg: $lastErr"))
             }
         }
     }

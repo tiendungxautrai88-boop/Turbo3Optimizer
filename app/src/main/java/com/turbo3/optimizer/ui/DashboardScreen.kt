@@ -415,9 +415,12 @@ fun DashboardScreen(
             }
 
             item {
+                val joyoseSub = tweakState?.joyoseModeLabel?.let {
+                    "Trạng thái: $it • Bypass giới hạn nhiệt & FPS game ROM nội địa"
+                } ?: "Gỡ hoặc đóng băng sâu Joyose vượt khóa bảo vệ HyperOS"
                 TweakSwitchCard(
                     title = "Mở khóa hiệu năng (Tắt Joyose)",
-                    subtitle = "Gỡ/tắt giới hạn nhiệt & FPS game trên ROM nội địa (4 tầng fallback)",
+                    subtitle = joyoseSub,
                     checked = tweakState?.isJoyoseDisabled == true,
                     enabled = !busy,
                     onToggle = { checked ->

@@ -670,7 +670,7 @@ private fun BloatwareSheet(
                             val failed = withContext(Dispatchers.IO) {
                                 targets.mapNotNull { app ->
                                     val state = StateChecker.getPackageState(app.packageName).getOrNull()
-                                    if (state == PackageState.UNINSTALLED_OR_MISSING || state == PackageState.DISABLED) {
+                                    if (state != PackageState.ENABLED && state != null) {
                                         skippedCount++
                                         null
                                     } else {

@@ -5,11 +5,13 @@ import com.turbo3.optimizer.core.ShizukuHelper
 enum class PackageState {
     ENABLED,
     DISABLED,
+    SUSPENDED_OR_RESTRICTED,
     UNINSTALLED_OR_MISSING
 }
 
 data class DeviceTweakState(
     val isJoyoseDisabled: Boolean,
+    val joyoseModeLabel: String,
     val wmSizeRaw: String,
     val isFhdPlusActive: Boolean,
     val minRefreshRate: Float?,
@@ -30,8 +32,8 @@ object StateChecker {
 
     fun checkState(targetFhdSize: String = "1080x2400"): Result<DeviceTweakState> {
         // Gộp đọc nhiều thông số trong ít lần gọi shell hơn để giao diện phản hồi nhanh và mượt
-        val installedRes = ShizukuHelper.runShellCommand("pm list packages")
-        val disabledRes = ShizukuHelper.runShellCommand("pm list packages -d")
+        val installedRes = ShizukuHelper.runShellCommand("pm list packages --user 0")
+        val disabledRes = ShizukuHelper.runShellCommand("pm list packages --user 0 -d")
         val wmSizeResult = ShizukuHelper.runShellCommand("wm size")
         val propsResult = ShizukuHelper.runShellCommand(
             """
@@ -42,6 +44,8 @@ object StateChecker {
             echo "LOC=$(settings get system system_locales)"
             echo "PLOC=$(getprop persist.sys.locale)"
             echo "TZ=$(getprop persist.sys.timezone)"
+            echo "J_APPOPS=$(cmd appops get com.xiaomi.joyose RUN_ANY_IN_BACKGROUND 2>/dev/null)"
+            echo "J_SUSP=$(dumpsys package com.xiaomi.joyose 2>/dev/null | grep -i 'suspended=' | head -n 1)"
             """.trimIndent()
         )
         val whitelistRes = ShizukuHelper.runShellCommand("dumpsys deviceidle whitelist")
@@ -57,14 +61,6 @@ object StateChecker {
         val installedSet = parsePackageLines(installedRes.getOrDefault(""))
         val disabledSet = parsePackageLines(disabledRes.getOrDefault(""))
 
-        // Nếu Joyose nằm trong disabledSet hoặc không còn nằm trong installedSet (đã uninstall --user 0) => coi là đã tắt
-        val isJoyoseDisabled = disabledSet.contains("com.xiaomi.joyose") ||
-            !installedSet.contains("com.xiaomi.joyose")
-
-        val wmSizeOut = wmSizeResult.getOrDefault("")
-        val activeSize = parseOverrideOrPhysicalSize(wmSizeOut)
-        val isFhdPlusActive = activeSize == targetFhdSize
-
         val kv = propsResult.getOrDefault("")
             .lineSequence()
             .mapNotNull { line ->
@@ -72,6 +68,26 @@ object StateChecker {
                 if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
             }
             .toMap()
+
+        val jAppOps = kv["J_APPOPS"].orEmpty()
+        val jSusp = kv["J_SUSP"].orEmpty()
+        val isJoyoseRestricted = jAppOps.contains("ignore", ignoreCase = true) ||
+            jAppOps.contains("deny", ignoreCase = true) ||
+            jSusp.contains("suspended=true", ignoreCase = true)
+
+        val joyoseUninstalled = !installedSet.contains("com.xiaomi.joyose")
+        val joyoseDisabledPkg = disabledSet.contains("com.xiaomi.joyose")
+        val isJoyoseDisabled = joyoseDisabledPkg || joyoseUninstalled || isJoyoseRestricted
+        val joyoseModeLabel = when {
+            joyoseUninstalled -> "Đã gỡ khỏi User 0"
+            joyoseDisabledPkg -> "Đã vô hiệu hóa (Disabled)"
+            isJoyoseRestricted -> "Đã đóng băng chạy nền (HyperOS khóa gỡ)"
+            else -> "Đang hoạt động"
+        }
+
+        val wmSizeOut = wmSizeResult.getOrDefault("")
+        val activeSize = parseOverrideOrPhysicalSize(wmSizeOut)
+        val isFhdPlusActive = activeSize == targetFhdSize
 
         val minRate = kv["MIN"]?.toFloatOrNull()
         val userRate = kv["USER"]?.toFloatOrNull()
@@ -94,6 +110,7 @@ object StateChecker {
         return Result.success(
             DeviceTweakState(
                 isJoyoseDisabled = isJoyoseDisabled,
+                joyoseModeLabel = joyoseModeLabel,
                 wmSizeRaw = wmSizeOut,
                 isFhdPlusActive = isFhdPlusActive,
                 minRefreshRate = minRate,
@@ -118,22 +135,30 @@ object StateChecker {
             return Result.failure(IllegalArgumentException("Tên package không hợp lệ: $pkg"))
         }
 
-        val disabledResult = ShizukuHelper.runShellCommand("pm list packages -d $pkg")
+        val disabledResult = ShizukuHelper.runShellCommand("pm list packages --user 0 -d $pkg")
         if (disabledResult.isFailure) return Result.failure(disabledResult.exceptionOrNull()!!)
 
         if (hasExactPackage(disabledResult.getOrDefault(""), pkg)) {
             return Result.success(PackageState.DISABLED)
         }
 
-        val installedResult = ShizukuHelper.runShellCommand("pm list packages $pkg")
+        val installedResult = ShizukuHelper.runShellCommand("pm list packages --user 0 $pkg")
         if (installedResult.isFailure) return Result.failure(installedResult.exceptionOrNull()!!)
 
-        val state = if (hasExactPackage(installedResult.getOrDefault(""), pkg)) {
-            PackageState.ENABLED
-        } else {
-            PackageState.UNINSTALLED_OR_MISSING
+        if (!hasExactPackage(installedResult.getOrDefault(""), pkg)) {
+            return Result.success(PackageState.UNINSTALLED_OR_MISSING)
         }
-        return Result.success(state)
+
+        val opsOut = ShizukuHelper.runShellCommand(
+            "cmd appops get $pkg RUN_ANY_IN_BACKGROUND 2>/dev/null; dumpsys package $pkg 2>/dev/null | grep -i 'suspended=' | head -n 1"
+        ).getOrDefault("")
+        val isFrozen = opsOut.contains("ignore", ignoreCase = true) ||
+            opsOut.contains("deny", ignoreCase = true) ||
+            opsOut.contains("suspended=true", ignoreCase = true)
+
+        return Result.success(
+            if (isFrozen) PackageState.SUSPENDED_OR_RESTRICTED else PackageState.ENABLED
+        )
     }
 
     fun isPackageDisabled(packageName: String): Result<Boolean> {
