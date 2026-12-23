@@ -12,8 +12,8 @@ android {
         applicationId = "com.turbo3.optimizer"
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.2"
+        versionCode = 4
+        versionName = "2.3"
     }
 
     buildTypes {

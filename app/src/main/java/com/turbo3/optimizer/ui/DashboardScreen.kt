@@ -145,7 +145,7 @@ fun DashboardScreen(
                 ) {
                     Column {
                         Text(
-                            text = "TỐI ƯU HÓA TURBO 3 • v2.2",
+                            text = "TỐI ƯU HÓA TURBO 3 • v2.3",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = colors.text
