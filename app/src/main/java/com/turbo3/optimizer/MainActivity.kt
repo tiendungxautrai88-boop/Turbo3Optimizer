@@ -200,16 +200,27 @@ private fun BloatwareSheet(
                 }
                 scope.launch {
                     busy = true
+                    var disabledCount = 0
                     val failed = withContext(Dispatchers.IO) {
                         targets.mapNotNull { app ->
-                            val r = TurboCommands.setPackageEnabled(app.packageName, enabled = false)
-                            if (r.isFailure) app.packageName else null
+                            val state = StateChecker.getPackageState(app.packageName).getOrNull()
+                            if (state == PackageState.UNINSTALLED_OR_MISSING || state == PackageState.DISABLED) {
+                                null
+                            } else {
+                                val r = TurboCommands.setPackageEnabled(app.packageName, enabled = false)
+                                if (r.isSuccess) {
+                                    disabledCount++
+                                    null
+                                } else {
+                                    app.packageName
+                                }
+                            }
                         }
                     }
                     busy = false
                     onDone(
-                        if (failed.isEmpty()) "Đã tắt ${targets.size} gói"
-                        else "Lỗi ở: ${failed.joinToString()}"
+                        if (failed.isEmpty()) "Đã tắt $disabledCount gói (bỏ qua gói không có/đã tắt)"
+                        else "Đã tắt $disabledCount gói; lỗi ở: ${failed.joinToString()}"
                     )
                 }
             },
