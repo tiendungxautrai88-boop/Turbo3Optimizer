@@ -6,6 +6,7 @@ import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 object ShizukuHelper {
     const val REQUEST_CODE = 1001
@@ -61,18 +62,23 @@ object ShizukuHelper {
             val errFuture = ioExecutor.submit(Callable {
                 process.errorStream.bufferedReader().use { it.readText() }
             })
+            // QUAN TRỌNG: ShizukuRemoteProcess chỉ override waitFor() không tham số.
+            // Tuyệt đối không gọi process.waitFor(timeout, unit) vì sẽ ném "process hasn't exited".
+            val waitFuture = ioExecutor.submit(Callable {
+                process.waitFor()
+            })
 
-            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
+            val code = try {
+                waitFuture.get(timeoutSeconds, TimeUnit.SECONDS)
+            } catch (_: TimeoutException) {
+                runCatching { process.destroy() }
+                waitFuture.cancel(true)
                 return Result.failure(RuntimeException("Lệnh chạy quá thời gian (${timeoutSeconds}s)"))
             }
 
-            val code = process.exitValue()
-            val output = runCatching { outFuture.get(3, TimeUnit.SECONDS) }.getOrDefault("").trim()
-            val error = runCatching { errFuture.get(3, TimeUnit.SECONDS) }.getOrDefault("").trim()
+            val output = runCatching { outFuture.get(5, TimeUnit.SECONDS) }.getOrDefault("").trim()
+            val error = runCatching { errFuture.get(5, TimeUnit.SECONDS) }.getOrDefault("").trim()
 
-            // Nhiều lệnh pm/cmd trên Android in "Failure [...]" hoặc "Exception" ra stdout nhưng vẫn trả exit code 0
             val combined = if (error.isNotEmpty() && output.isNotEmpty()) "$output\n$error"
             else error.ifEmpty { output }
 
@@ -81,7 +87,6 @@ object ShizukuHelper {
                 t.startsWith("Failure [", ignoreCase = true) ||
                     t.startsWith("SecurityException:", ignoreCase = true) ||
                     t.startsWith("java.lang.SecurityException", ignoreCase = true) ||
-                    t.startsWith("Error:", ignoreCase = true) ||
                     t.startsWith("Exception occurred", ignoreCase = true)
             }
 
