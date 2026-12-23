@@ -46,6 +46,7 @@ fun DashboardScreen(
     onRequestPermission: () -> Unit,
     onRefreshState: () -> Unit,
     onStatusMessage: (String) -> Unit,
+    onOpenVietnamize: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenBloatware: () -> Unit
 ) {
@@ -273,6 +274,65 @@ fun DashboardScreen(
                         } else {
                             OutlinedButton(onClick = onRefreshState, enabled = !busy) {
                                 Text("Đồng bộ")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Khối Việt hóa ROM HyperOS China (Ngôn ngữ vi-VN, Múi giờ VN, Google/Gboard, Dọn chữ Trung)
+            item {
+                val isViActive = tweakState?.isVietnameseLocaleActive == true
+                val isTzActive = tweakState?.isVietnamTimezoneActive == true
+                val locInfo = tweakState?.systemLocales ?: "Chưa đồng bộ"
+
+                GlassCard(borderColor = if (isViActive) colors.accent.copy(alpha = 0.6f) else colors.warm.copy(alpha = 0.5f)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column {
+                            Text(
+                                text = "Việt hóa điện thoại (ROM HyperOS China)",
+                                fontWeight = FontWeight.Bold,
+                                color = colors.text
+                            )
+                            val statusLine = buildString {
+                                append("Ngôn ngữ: ")
+                                append(if (isViActive) "Tiếng Việt ($locInfo)" else locInfo)
+                                append(" • Giờ VN: ")
+                                append(if (isTzActive) "GMT+7 Chuẩn" else (tweakState?.timezone ?: "--"))
+                            }
+                            Text(statusLine, style = MaterialTheme.typography.bodySmall, color = colors.subtext)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val knownPkgs = tweakState?.installedUserAndSystemPackages?.takeIf { it.isNotEmpty() }
+                                        ?: installedLocalPackages
+                                    runAction("Việt hóa toàn máy") {
+                                        TurboCommands.applyVietnamTimezone()
+                                        TurboCommands.enableGoogleBasicServices()
+                                        TurboCommands.applySystemVietnameseLocale(knownPkgs)
+                                    }
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Việt hóa 1 chạm")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenVietnamize,
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Trung tâm Việt hóa")
                             }
                         }
                     }

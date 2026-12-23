@@ -191,4 +191,136 @@ object TurboCommands {
         """.trimIndent()
         return ShizukuHelper.runShellCommand(cmd)
     }
+
+    /**
+     * Việt hóa hệ thống & ứng dụng trên ROM HyperOS China:
+     * 1. Đặt system_locales = vi-VN,en-US (luôn giữ en-US dự phòng để Settings Xiaomi không crash)
+     * 2. Đặt persist.sys.locale cho các tiến trình khởi động sau
+     * 3. Ép ngôn ngữ Tiếng Việt (vi-VN) cho toàn bộ ứng dụng bên thứ 3 qua Android 14/15 GrammaticalInflection / LocaleManager (`cmd locale`)
+     */
+    fun applySystemVietnameseLocale(userPackages: Collection<String> = emptyList()): Result<String> {
+        val sysCmd = """
+            settings put system system_locales "vi-VN,en-US" >/dev/null 2>&1
+            settings put --user 0 system system_locales "vi-VN,en-US" >/dev/null 2>&1
+            setprop persist.sys.locale "vi-VN" >/dev/null 2>&1
+            setprop persist.sys.language "vi" >/dev/null 2>&1
+            setprop persist.sys.country "VN" >/dev/null 2>&1
+            echo "SYS_LOCALE_OK"
+        """.trimIndent()
+        val sysRes = ShizukuHelper.runShellCommand(sysCmd)
+
+        // Ép per-app locale chuẩn Android 13/14/15 (HyperOS 1/2) cho các app đã cài để chuyển 100% sang Tiếng Việt ngay lập tức
+        val validPkgs = userPackages
+            .map { it.trim() }
+            .filter {
+                ShizukuHelper.isValidPackageName(it) &&
+                    !it.startsWith("com.miui.") &&
+                    !it.startsWith("com.xiaomi.") &&
+                    !it.startsWith("com.android.") &&
+                    it != "android"
+            }
+            .distinct()
+
+        var perAppCount = 0
+        if (validPkgs.isNotEmpty()) {
+            validPkgs.chunked(25).forEach { chunk ->
+                val batchCmd = chunk.joinToString("\n") { pkg ->
+                    "(cmd locale set-app-locales $pkg --user 0 --locales vi-VN,vi >/dev/null 2>&1 || cmd locale set-app-locales $pkg --locales vi-VN,vi >/dev/null 2>&1) && echo OK_$pkg"
+                }
+                val out = ShizukuHelper.runShellCommand(batchCmd, timeoutSeconds = 45L).getOrDefault("")
+                perAppCount += out.lineSequence().count { it.trim().startsWith("OK_") }
+            }
+        }
+
+        return if (sysRes.isSuccess || perAppCount > 0) {
+            Result.success("Đã bật Tiếng Việt hệ thống & $perAppCount ứng dụng")
+        } else {
+            sysRes
+        }
+    }
+
+    /**
+     * Khôi phục ngôn ngữ mặc định tiếng Anh (en-US) của ROM nếu người dùng muốn về gốc.
+     */
+    fun restoreDefaultEnglishLocale(userPackages: Collection<String> = emptyList()): Result<String> {
+        val cmd = """
+            settings put system system_locales "en-US" >/dev/null 2>&1
+            settings put --user 0 system system_locales "en-US" >/dev/null 2>&1
+            setprop persist.sys.locale "en-US" >/dev/null 2>&1
+            echo "OK"
+        """.trimIndent()
+        val res = ShizukuHelper.runShellCommand(cmd)
+        val validPkgs = userPackages
+            .map { it.trim() }
+            .filter {
+                ShizukuHelper.isValidPackageName(it) &&
+                    !it.startsWith("com.miui.") &&
+                    !it.startsWith("com.xiaomi.") &&
+                    !it.startsWith("com.android.") &&
+                    it != "android"
+            }
+            .distinct()
+        if (validPkgs.isNotEmpty()) {
+            validPkgs.chunked(25).forEach { chunk ->
+                val resetBatch = chunk.joinToString("\n") { pkg ->
+                    "cmd locale set-app-locales $pkg --user 0 --locales empty >/dev/null 2>&1 || cmd locale set-app-locales $pkg --locales empty >/dev/null 2>&1"
+                }
+                ShizukuHelper.runShellCommand(resetBatch, timeoutSeconds = 45L)
+            }
+        }
+        return res.map { "Đã trả ngôn ngữ về en-US" }
+    }
+
+    /**
+     * Đổi múi giờ chuẩn Việt Nam (UTC+7 Asia/Ho_Chi_Minh) & bật tự động đồng bộ giờ mạng (tránh lệch +1h Bắc Kinh).
+     */
+    fun applyVietnamTimezone(): Result<String> {
+        val cmd = """
+            service call alarm 3 s16 "Asia/Ho_Chi_Minh" >/dev/null 2>&1
+            cmd time_zone_detector set_auto_detection_enabled false >/dev/null 2>&1
+            setprop persist.sys.timezone "Asia/Ho_Chi_Minh" >/dev/null 2>&1
+            settings put global auto_time 1 >/dev/null 2>&1
+            echo "Đã đặt múi giờ Việt Nam (GMT+7)"
+        """.trimIndent()
+        return ShizukuHelper.runShellCommand(cmd)
+    }
+
+    /**
+     * Bật dịch vụ Google cơ bản ẩn trên ROM HyperOS China (GMS Core, Play Services, GSF) để dùng CH Play & Gboard.
+     */
+    fun enableGoogleBasicServices(): Result<String> {
+        val cmd = """
+            settings put global google_core_control 1 >/dev/null 2>&1
+            settings put secure google_core_control 1 >/dev/null 2>&1
+            pm enable --user 0 com.google.android.gms >/dev/null 2>&1
+            pm enable --user 0 com.google.android.gsf >/dev/null 2>&1
+            pm enable --user 0 com.android.vending >/dev/null 2>&1
+            cmd package install-existing --user 0 com.android.vending >/dev/null 2>&1
+            echo "Đã kích hoạt Google Basic Services"
+        """.trimIndent()
+        return ShizukuHelper.runShellCommand(cmd)
+    }
+
+    /**
+     * Dọn sạch giao diện chữ Trung Quốc trên màn hình chính, màn hình khóa & thanh tìm kiếm ROM China.
+     */
+    fun cleanChineseUiElements(): Result<String> {
+        val chineseUiPkgs = listOf(
+            "com.miui.personalassistant", // Màn hình -1 App Vault toàn widget tiếng Trung
+            "com.mfashiongallery.emag",   // Tạp chí màn hình khóa tiếng Trung
+            "com.miui.voiceassist",       // Trợ lý XiaoAI
+            "com.miui.voicetrigger",      // Đánh thức giọng nói XiaoAI
+            "com.android.quicksearchbox", // Thanh tìm kiếm Baidu/Sogou vuốt từ dưới lên
+            "com.miui.hybrid",            // Quick Apps tự nhảy quảng cáo Trung Quốc
+            "com.miui.yellowpage"         // Danh bạ vàng Trung Quốc
+        )
+        var cleaned = 0
+        for (pkg in chineseUiPkgs) {
+            val state = StateChecker.getPackageState(pkg).getOrNull()
+            if (state == PackageState.ENABLED) {
+                if (setPackageEnabled(pkg, enabled = false).isSuccess) cleaned++
+            }
+        }
+        return Result.success("Đã dọn sạch $cleaned thành phần chữ Trung trên màn hình")
+    }
 }

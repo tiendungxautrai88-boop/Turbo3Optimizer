@@ -17,6 +17,10 @@ data class DeviceTweakState(
     val isForce120HzActive: Boolean,
     val isFastAnimationActive: Boolean,
     val isVirtualRamDisabled: Boolean,
+    val systemLocales: String,
+    val isVietnameseLocaleActive: Boolean,
+    val timezone: String,
+    val isVietnamTimezoneActive: Boolean,
     val whitelistedPackages: Set<String>,
     val installedUserAndSystemPackages: Set<String>,
     val disabledPackages: Set<String>
@@ -35,6 +39,9 @@ object StateChecker {
             echo "USER=$(settings get system user_refresh_rate)"
             echo "ANIM=$(settings get global animator_duration_scale)"
             echo "EXTM=$(getprop persist.miui.extm.enable)"
+            echo "LOC=$(settings get system system_locales)"
+            echo "PLOC=$(getprop persist.sys.locale)"
+            echo "TZ=$(getprop persist.sys.timezone)"
             """.trimIndent()
         )
         val whitelistRes = ShizukuHelper.runShellCommand("dumpsys deviceidle whitelist")
@@ -70,11 +77,17 @@ object StateChecker {
         val userRate = kv["USER"]?.toFloatOrNull()
         val animScale = kv["ANIM"]?.toFloatOrNull()
         val extmProp = kv["EXTM"].orEmpty()
+        val rawLoc = kv["LOC"].orEmpty().takeIf { it != "null" && it.isNotBlank() }
+            ?: kv["PLOC"].orEmpty()
+        val rawTz = kv["TZ"].orEmpty()
 
         val isForce120HzActive = (minRate != null && minRate >= 119f) &&
             (userRate == null || userRate >= 119f)
         val isFastAnimationActive = animScale != null && animScale <= 0.6f
         val isVirtualRamDisabled = extmProp == "0"
+        val isVietnameseLocaleActive = rawLoc.contains("vi", ignoreCase = true)
+        val isVietnamTimezoneActive = rawTz.equals("Asia/Ho_Chi_Minh", ignoreCase = true) ||
+            rawTz.equals("Asia/Saigon", ignoreCase = true)
 
         val whitelistedSet = parseWhitelistOutput(whitelistRes.getOrDefault(""))
 
@@ -88,6 +101,10 @@ object StateChecker {
                 isForce120HzActive = isForce120HzActive,
                 isFastAnimationActive = isFastAnimationActive,
                 isVirtualRamDisabled = isVirtualRamDisabled,
+                systemLocales = rawLoc.ifBlank { "Mặc định ROM" },
+                isVietnameseLocaleActive = isVietnameseLocaleActive,
+                timezone = rawTz.ifBlank { "Mặc định" },
+                isVietnamTimezoneActive = isVietnamTimezoneActive,
                 whitelistedPackages = whitelistedSet,
                 installedUserAndSystemPackages = installedSet,
                 disabledPackages = disabledSet

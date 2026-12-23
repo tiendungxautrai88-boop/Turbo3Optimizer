@@ -44,10 +44,12 @@ object SystemMonitor {
         val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         val voltageMv = batteryIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
         val currentUa = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
-        val chargeWatts = if (isCharging && voltageMv > 0 && currentUa != Int.MIN_VALUE) {
-            val currentAmps = kotlin.math.abs(currentUa) / 1_000_000f
+        val chargeWatts = if (isCharging && voltageMv > 0 && currentUa != Int.MIN_VALUE && currentUa != 0) {
+            val absCurrent = kotlin.math.abs(currentUa).toFloat()
+            // Xiaomi đôi khi trả µA (>10_000) hoặc mA (<10_000) tùy kernel HyperOS
+            val currentAmps = if (absCurrent > 15_000f) absCurrent / 1_000_000f else absCurrent / 1_000f
             val volts = voltageMv / 1000f
-            currentAmps * volts
+            (currentAmps * volts).takeIf { it in 0.1f..200f }
         } else {
             null
         }

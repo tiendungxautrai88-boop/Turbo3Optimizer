@@ -1,8 +1,12 @@
 package com.turbo3.optimizer
 
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -34,6 +38,7 @@ import rikka.shizuku.Shizuku
 
 private enum class ActiveScreen {
     DASHBOARD,
+    VIETNAMIZE,
     NOTIFICATIONS,
     BLOATWARE
 }
@@ -53,6 +58,7 @@ class MainActivity : ComponentActivity() {
     private val snapshotState = mutableStateOf<SystemSnapshot?>(null)
     private val localPackagesState = mutableStateOf<Set<String>>(emptySet())
     private val userAppsState = mutableStateOf<List<InstalledAppItem>>(emptyList())
+    private var refreshJob: kotlinx.coroutines.Job? = null
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         runOnUiThread {
@@ -119,6 +125,22 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), color = colors.bg) {
                     Crossfade(targetState = currentScreen, label = "screenTransition") { screen ->
                         when (screen) {
+                            ActiveScreen.VIETNAMIZE -> VietnamizeRomSheet(
+                                tweakState = state,
+                                userApps = userApps,
+                                localPackages = localPackages,
+                                onBack = { screenName = ActiveScreen.DASHBOARD.name },
+                                onRequestPermission = ::promptShizukuOrToast,
+                                onOpenKeyboardPicker = ::openInputMethodPicker,
+                                onOpenKeyboardSettings = { openSystemAction(Settings.ACTION_INPUT_METHOD_SETTINGS) },
+                                onOpenPlayStoreGboard = { openMarketOrWeb("com.google.android.inputmethod.latin") },
+                                onOpenMiThemes = ::openXiaomiThemesApp,
+                                onDone = { msg ->
+                                    showToast(msg, long = true)
+                                    refreshAll()
+                                }
+                            )
+
                             ActiveScreen.NOTIFICATIONS -> NotificationFixSheet(
                                 userApps = userApps,
                                 tweakState = state,
@@ -155,6 +177,7 @@ class MainActivity : ComponentActivity() {
                                 onRequestPermission = ::promptShizukuOrToast,
                                 onRefreshState = { refreshAll() },
                                 onStatusMessage = ::showToast,
+                                onOpenVietnamize = { screenName = ActiveScreen.VIETNAMIZE.name },
                                 onOpenNotifications = { screenName = ActiveScreen.NOTIFICATIONS.name },
                                 onOpenBloatware = { screenName = ActiveScreen.BLOATWARE.name }
                             )
@@ -174,11 +197,59 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showToast(msg: String, long: Boolean = false) {
+        if (isFinishing || isDestroyed) return
         Toast.makeText(
             this,
             msg,
             if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
         ).show()
+    }
+
+    private fun openInputMethodPicker() {
+        runCatching {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showInputMethodPicker()
+        }.onFailure {
+            openSystemAction(Settings.ACTION_INPUT_METHOD_SETTINGS)
+        }
+    }
+
+    private fun openSystemAction(action: String) {
+        runCatching {
+            startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            showToast("Không mở được trang cài đặt hệ thống này")
+        }
+    }
+
+    private fun openMarketOrWeb(targetPkg: String) {
+        runCatching {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$targetPkg"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://play.google.com/store/apps/details?id=$targetPkg")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure {
+                showToast("Hãy bật Google Basic Services & cài CH Play trước")
+            }
+        }
+    }
+
+    private fun openXiaomiThemesApp() {
+        val launch = packageManager.getLaunchIntentForPackage("com.android.thememanager")
+        if (launch != null) {
+            runCatching { startActivity(launch) }
+                .onFailure { showToast("Không mở được ứng dụng Chủ đề Xiaomi") }
+        } else {
+            showToast("Máy không có sẵn ứng dụng Chủ đề (com.android.thememanager)")
+        }
     }
 
     private fun syncShizukuFlags() {
@@ -229,7 +300,8 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshAll() {
         syncShizukuFlags()
-        lifecycleScope.launch {
+        refreshJob?.cancel()
+        refreshJob = lifecycleScope.launch {
             val (localPkgs, mergedApps) = withContext(Dispatchers.IO) {
                 loadLocalInstalledApps()
             }
@@ -658,6 +730,273 @@ private fun BloatwareSheet(
                 ) {
                     Text("Bật lại")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VietnamizeRomSheet(
+    tweakState: DeviceTweakState?,
+    userApps: List<InstalledAppItem>,
+    localPackages: Set<String>,
+    onBack: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onOpenKeyboardPicker: () -> Unit,
+    onOpenKeyboardSettings: () -> Unit,
+    onOpenPlayStoreGboard: () -> Unit,
+    onOpenMiThemes: () -> Unit,
+    onDone: (String) -> Unit
+) {
+    val colors = TurboColors
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+
+    val knownPkgs = remember(tweakState, localPackages, userApps) {
+        val base = tweakState?.installedUserAndSystemPackages?.takeIf { it.isNotEmpty() } ?: localPackages
+        if (base.isNotEmpty()) base else userApps.map { it.packageName }.toSet()
+    }
+
+    val isVi = tweakState?.isVietnameseLocaleActive == true
+    val isVnTz = tweakState?.isVietnamTimezoneActive == true
+    val hasGboard = knownPkgs.contains("com.google.android.inputmethod.latin")
+    val hasLabankey = knownPkgs.contains("com.vng.inputmethod.labankey")
+    val hasPlayStore = knownPkgs.contains("com.android.vending")
+
+    fun runStep(label: String, action: () -> Result<String>) {
+        if (!ShizukuHelper.hasPermission()) {
+            onRequestPermission()
+            return
+        }
+        scope.launch {
+            busy = true
+            val res = withContext(Dispatchers.IO) { action() }
+            busy = false
+            res.fold(
+                onSuccess = { msg -> onDone(msg.ifBlank { "$label thành công" }) },
+                onFailure = { err -> onDone("$label lỗi: ${err.message}") }
+            )
+        }
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "vnBg")
+    val shift by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(9000), RepeatMode.Reverse),
+        label = "vnShift"
+    )
+
+    LiquidBackground(shift = shift) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Trung tâm Việt hóa ROM China",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.text
+                    )
+                    Text(
+                        "Việt hóa ứng dụng, múi giờ, bộ gõ & dọn giao diện tiếng Trung",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.subtext
+                    )
+                }
+                TextButton(onClick = onBack, enabled = !busy) { Text("Đóng") }
+            }
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // 1. Ngôn ngữ Tiếng Việt hệ thống & per-app
+                item {
+                    GlassCard(borderColor = if (isVi) colors.accent.copy(alpha = 0.6f) else colors.glassBorder) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "1. Ngôn ngữ Tiếng Việt (vi-VN) toàn máy",
+                                fontWeight = FontWeight.Bold,
+                                color = colors.text
+                            )
+                            Text(
+                                text = "Trạng thái hiện tại: ${tweakState?.systemLocales ?: "Chưa đọc"} • Ép toàn bộ ứng dụng (Google, Facebook, Zalo, Ngân hàng, Game...) sang Tiếng Việt chuẩn và giữ en-US dự phòng an toàn cho Cài đặt Xiaomi.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.subtext
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !busy,
+                                    onClick = {
+                                        runStep("Ép Tiếng Việt") {
+                                            TurboCommands.applySystemVietnameseLocale(knownPkgs)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1.2f)
+                                ) {
+                                    Text(if (isVi) "Áp dụng lại Tiếng Việt" else "Bật Tiếng Việt ngay")
+                                }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        runStep("Khôi phục en-US") {
+                                            TurboCommands.restoreDefaultEnglishLocale(knownPkgs)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(0.8f)
+                                ) {
+                                    Text("Về tiếng Anh")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Múi giờ chuẩn Việt Nam (GMT+7)
+                item {
+                    GlassCard(borderColor = if (isVnTz) colors.accent.copy(alpha = 0.6f) else colors.glassBorder) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "2. Múi giờ Việt Nam (GMT+7 Hồ Chí Minh)",
+                                fontWeight = FontWeight.Bold,
+                                color = colors.text
+                            )
+                            Text(
+                                text = "Hiện tại: ${tweakState?.timezone ?: "--"} • Sửa lỗi ROM China mặc định giờ Bắc Kinh (+8) làm lệch 1 tiếng tin nhắn & ngân hàng.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.subtext
+                            )
+                            Button(
+                                enabled = !busy,
+                                onClick = {
+                                    runStep("Đổi múi giờ VN") { TurboCommands.applyVietnamTimezone() }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (isVnTz) "Đã chuẩn GMT+7 (Đồng bộ lại)" else "Đặt múi giờ Việt Nam (GMT+7)")
+                            }
+                        }
+                    }
+                }
+
+                // 3. Google Services + Bàn phím Tiếng Việt (Gboard / Laban Key)
+                item {
+                    val kbStatus = when {
+                        hasGboard -> "Đã cài Gboard"
+                        hasLabankey -> "Đã cài Laban Key"
+                        else -> "Chưa cài Gboard/Laban Key (đang dùng phím Sogou/Baidu Trung)"
+                    }
+                    GlassCard(borderColor = if (hasGboard || hasLabankey) colors.accent.copy(alpha = 0.55f) else colors.warm.copy(alpha = 0.5f)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "3. Google Services & Bàn phím Tiếng Việt",
+                                fontWeight = FontWeight.Bold,
+                                color = colors.text
+                            )
+                            Text(
+                                text = "$kbStatus • CH Play: ${if (hasPlayStore) "Đã có" else "Chưa bật"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.subtext
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !busy,
+                                    onClick = {
+                                        runStep("Bật dịch vụ Google") { TurboCommands.enableGoogleBasicServices() }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Bật Google Core")
+                                }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = onOpenPlayStoreGboard,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Tải Gboard")
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = onOpenKeyboardSettings,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Bật bàn phím")
+                                }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = onOpenKeyboardPicker,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Đổi bàn phím")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Dọn sạch chữ Trung Quốc trên màn hình & Font/Theme Việt hóa
+                item {
+                    GlassCard {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "4. Xóa chữ Trung Quốc & Theme/Font Tiếng Việt",
+                                fontWeight = FontWeight.Bold,
+                                color = colors.text
+                            )
+                            Text(
+                                text = "Tắt màn hình -1 (App Vault), Tạp chí khóa tiếng Trung, XiaoAI, thanh tìm kiếm Baidu. Mở ứng dụng Chủ đề Xiaomi để đổi Font chữ hỗ trợ dấu Tiếng Việt đẹp hơn.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.subtext
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !busy,
+                                    onClick = {
+                                        runStep("Dọn giao diện tiếng Trung") { TurboCommands.cleanChineseUiElements() }
+                                    },
+                                    modifier = Modifier.weight(1.1f)
+                                ) {
+                                    Text("Xóa chữ Trung trên màn")
+                                }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = onOpenMiThemes,
+                                    modifier = Modifier.weight(0.9f)
+                                ) {
+                                    Text("Mở Chủ đề / Font")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                enabled = !busy,
+                onClick = {
+                    runStep("Việt hóa toàn diện") {
+                        TurboCommands.applyVietnamTimezone()
+                        TurboCommands.enableGoogleBasicServices()
+                        TurboCommands.cleanChineseUiElements()
+                        TurboCommands.applySystemVietnameseLocale(knownPkgs)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (busy) "Đang Việt hóa điện thoại..." else "Chạy Combo Việt Hóa Toàn Diện (4 trong 1)")
             }
         }
     }
