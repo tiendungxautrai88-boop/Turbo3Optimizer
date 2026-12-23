@@ -23,6 +23,8 @@ data class DeviceTweakState(
     val isVietnameseLocaleActive: Boolean,
     val timezone: String,
     val isVietnamTimezoneActive: Boolean,
+    val hyperOsVersion: String,
+    val isThemeAntiResetLocked: Boolean,
     val whitelistedPackages: Set<String>,
     val installedUserAndSystemPackages: Set<String>,
     val disabledPackages: Set<String>
@@ -44,6 +46,8 @@ object StateChecker {
             echo "LOC=$(settings get system system_locales)"
             echo "PLOC=$(getprop persist.sys.locale)"
             echo "TZ=$(getprop persist.sys.timezone)"
+            echo "OSVER=$(getprop ro.mi.os.version.name)"
+            echo "THM_OPS=$(cmd appops get com.android.thememanager RUN_ANY_IN_BACKGROUND 2>/dev/null)"
             echo "J_APPOPS=$(cmd appops get com.xiaomi.joyose RUN_ANY_IN_BACKGROUND 2>/dev/null)"
             echo "J_SUSP=$(dumpsys package com.xiaomi.joyose 2>/dev/null | grep -i 'suspended=' | head -n 1)"
             """.trimIndent()
@@ -104,6 +108,11 @@ object StateChecker {
         val isVietnameseLocaleActive = rawLoc.contains("vi", ignoreCase = true)
         val isVietnamTimezoneActive = rawTz.equals("Asia/Ho_Chi_Minh", ignoreCase = true) ||
             rawTz.equals("Asia/Saigon", ignoreCase = true)
+        val hyperOsVer = kv["OSVER"].orEmpty().ifBlank { "HyperOS China" }
+        val thmOps = kv["THM_OPS"].orEmpty()
+        val isThemeLocked = thmOps.contains("ignore", ignoreCase = true) ||
+            thmOps.contains("deny", ignoreCase = true) ||
+            disabledSet.contains("com.android.thememanager")
 
         val whitelistedSet = parseWhitelistOutput(whitelistRes.getOrDefault(""))
 
@@ -122,6 +131,8 @@ object StateChecker {
                 isVietnameseLocaleActive = isVietnameseLocaleActive,
                 timezone = rawTz.ifBlank { "Mặc định" },
                 isVietnamTimezoneActive = isVietnamTimezoneActive,
+                hyperOsVersion = hyperOsVer,
+                isThemeAntiResetLocked = isThemeLocked,
                 whitelistedPackages = whitelistedSet,
                 installedUserAndSystemPackages = installedSet,
                 disabledPackages = disabledSet

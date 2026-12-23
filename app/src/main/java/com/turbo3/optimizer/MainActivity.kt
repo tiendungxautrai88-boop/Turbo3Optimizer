@@ -10,7 +10,9 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.layout.*
@@ -21,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -749,8 +752,31 @@ private fun VietnamizeRomSheet(
     onDone: (String) -> Unit
 ) {
     val colors = TurboColors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+
+    val apkPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            if (!ShizukuHelper.hasPermission()) {
+                onRequestPermission()
+            } else {
+                scope.launch {
+                    busy = true
+                    val res = withContext(Dispatchers.IO) {
+                        TurboCommands.installSystemVietnameseApk(context, uri)
+                    }
+                    busy = false
+                    res.fold(
+                        onSuccess = { onDone(it) },
+                        onFailure = { err -> onDone("Cài APK Việt hóa lỗi: ${err.message}") }
+                    )
+                }
+            }
+        }
+    }
 
     val knownPkgs = remember(tweakState, localPackages, userApps) {
         val base = tweakState?.installedUserAndSystemPackages?.takeIf { it.isNotEmpty() } ?: localPackages
@@ -947,37 +973,73 @@ private fun VietnamizeRomSheet(
                     }
                 }
 
-                // 4. Dọn sạch chữ Trung Quốc trên màn hình & Font/Theme Việt hóa
+                // 4. Việt hóa Menu, Cài đặt (Settings), Thanh trạng thái & Ứng dụng hệ thống (.mtz / Overlay APK)
                 item {
-                    GlassCard {
+                    val isLocked = tweakState?.isThemeAntiResetLocked == true
+                    val osVer = tweakState?.hyperOsVersion ?: "HyperOS China"
+                    GlassCard(borderColor = colors.accent.copy(alpha = 0.6f)) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "4. Xóa chữ Trung Quốc & Theme/Font Tiếng Việt",
+                                text = "4. Việt hóa Menu, Cài đặt & Hệ thống ($osVer)",
                                 fontWeight = FontWeight.Bold,
                                 color = colors.text
                             )
                             Text(
-                                text = "Tắt màn hình -1 (App Vault), Tạp chí khóa tiếng Trung, XiaoAI, thanh tìm kiếm Baidu. Mở ứng dụng Chủ đề Xiaomi để đổi Font chữ hỗ trợ dấu Tiếng Việt đẹp hơn.",
+                                text = "ROM China cắt bỏ chuỗi Tiếng Việt trong Settings/Control Center gốc. Hãy: (1) Tải gói .mtz + HyperTheme đúng bản $osVer, (2) Cài APK Việt hóa qua Shizuku dưới đây để vượt chặn Xiaomi, áp dụng gói .mtz Tiếng Việt rồi bật 'Khóa chống nhả Theme'.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.subtext
                             )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     enabled = !busy,
+                                    onClick = { apkPickerLauncher.launch("application/vnd.android.package-archive") },
+                                    modifier = Modifier.weight(1.1f)
+                                ) {
+                                    Text("Cài APK Việt hóa")
+                                }
+                                OutlinedButton(
+                                    enabled = !busy,
                                     onClick = {
-                                        runStep("Dọn giao diện tiếng Trung") { TurboCommands.cleanChineseUiElements() }
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/caotu2k5/hypervh"))
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(0.9f)
+                                ) {
+                                    Text("Tải gói .mtz VN")
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !busy,
+                                    onClick = {
+                                        runStep("Chống nhả Theme Việt hóa") {
+                                            TurboCommands.setThemeAntiResetLock(!isLocked)
+                                        }
                                     },
                                     modifier = Modifier.weight(1.1f)
                                 ) {
-                                    Text("Xóa chữ Trung trên màn")
+                                    Text(if (isLocked) "Mở lại app Chủ đề" else "Khóa chống nhả .mtz")
                                 }
                                 OutlinedButton(
                                     enabled = !busy,
                                     onClick = onOpenMiThemes,
                                     modifier = Modifier.weight(0.9f)
                                 ) {
-                                    Text("Mở Chủ đề / Font")
+                                    Text("Mở Chủ đề gốc")
                                 }
+                            }
+                            OutlinedButton(
+                                enabled = !busy,
+                                onClick = {
+                                    runStep("Dọn giao diện tiếng Trung") { TurboCommands.cleanChineseUiElements() }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Xóa sạch Màn hình -1, XiaoAI & Widget chữ Trung")
                             }
                         }
                     }

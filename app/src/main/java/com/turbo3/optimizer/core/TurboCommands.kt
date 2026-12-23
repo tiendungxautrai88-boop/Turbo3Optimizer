@@ -1,8 +1,11 @@
 package com.turbo3.optimizer.core
 
+import android.content.Context
+import android.net.Uri
 import android.os.Build
 import com.turbo3.optimizer.data.PackageState
 import com.turbo3.optimizer.data.StateChecker
+import java.io.File
 
 object TurboCommands {
     fun isRedmiTurbo3(): Boolean = Build.DEVICE.equals("peridot", ignoreCase = true)
@@ -223,19 +226,31 @@ object TurboCommands {
             setprop persist.sys.locale "vi-VN" >/dev/null 2>&1
             setprop persist.sys.language "vi" >/dev/null 2>&1
             setprop persist.sys.country "VN" >/dev/null 2>&1
+            for ov in $(cmd overlay list --user 0 2>/dev/null | grep -iE 'viet|\.vi(\.|$)|_vi' | sed 's/\[.*\] //g'); do
+                cmd overlay enable --user 0 "${'$'}ov" >/dev/null 2>&1
+            done
             echo "SYS_LOCALE_OK"
         """.trimIndent()
         val sysRes = ShizukuHelper.runShellCommand(sysCmd)
 
-        // Ép per-app locale chuẩn Android 13/14/15 (HyperOS 1/2) cho các app đã cài để chuyển 100% sang Tiếng Việt ngay lập tức
-        val validPkgs = userPackages
+        val safeSystemViApps = listOf(
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.documentsui",
+            "com.google.android.documentsui",
+            "com.miui.calculator",
+            "com.android.deskclock",
+            "com.android.calendar",
+            "com.miui.gallery",
+            "com.miui.notes",
+            "com.miui.weather2",
+            "com.miui.compass"
+        )
+        val validPkgs = (userPackages + safeSystemViApps)
             .map { it.trim() }
             .filter {
                 ShizukuHelper.isValidPackageName(it) &&
-                    !it.startsWith("com.miui.") &&
-                    !it.startsWith("com.xiaomi.") &&
-                    !it.startsWith("com.android.") &&
-                    it != "android"
+                    (it in safeSystemViApps || (!it.startsWith("com.miui.") && !it.startsWith("com.xiaomi.") && !it.startsWith("com.android.") && it != "android"))
             }
             .distinct()
 
@@ -340,5 +355,65 @@ object TurboCommands {
             }
         }
         return Result.success("Đã dọn sạch $cleaned thành phần chữ Trung trên màn hình")
+    }
+
+    /**
+     * Cài đặt trực tiếp APK Việt hóa Hệ thống / Cài đặt (Settings) / Overlay / HyperTheme qua quyền Shizuku
+     * (vượt qua trình chặn cài đặt gói hệ thống & chữ ký của ROM nội địa Xiaomi) và tự kích hoạt RRO Overlay.
+     */
+    fun installSystemVietnameseApk(context: Context, apkUri: Uri): Result<String> {
+        val extDir = context.externalCacheDir ?: return Result.failure(IllegalStateException("Không mở được bộ nhớ đệm"))
+        val stagedFile = File(extDir, "vh_system_patch.apk")
+        return try {
+            context.contentResolver.openInputStream(apkUri)?.use { input ->
+                stagedFile.outputStream().use { output -> input.copyTo(output) }
+            } ?: return Result.failure(IllegalArgumentException("Không đọc được tệp APK đã chọn"))
+
+            val cmd = """
+                cp "${stagedFile.absolutePath}" /data/local/tmp/vh_system_patch.apk &&
+                chmod 644 /data/local/tmp/vh_system_patch.apk &&
+                pm install -r -d --user 0 /data/local/tmp/vh_system_patch.apk
+                rc=${'$'}?
+                rm -f /data/local/tmp/vh_system_patch.apk
+                for ov in $(cmd overlay list --user 0 2>/dev/null | grep -iE 'viet|\.vi(\.|$)|_vi|hypervh' | sed 's/\[.*\] //g'); do
+                    cmd overlay enable --user 0 "${'$'}ov" >/dev/null 2>&1
+                done
+                exit ${'$'}rc
+            """.trimIndent()
+            ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 90L)
+                .map { "Đã cài gói APK/Overlay Việt hóa hệ thống thành công" }
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            runCatching { stagedFile.delete() }
+        }
+    }
+
+    /**
+     * Khóa/mở khóa chống tự nhả Theme .mtz Tiếng Việt (Cài đặt, Thanh trạng thái, Menu hệ thống) trên ROM China.
+     */
+    fun setThemeAntiResetLock(lock: Boolean): Result<String> {
+        val pkg = "com.android.thememanager"
+        val cmd = if (lock) {
+            """
+            cmd appops set $pkg RUN_IN_BACKGROUND ignore >/dev/null 2>&1
+            cmd appops set $pkg RUN_ANY_IN_BACKGROUND ignore >/dev/null 2>&1
+            cmd appops set $pkg WAKE_LOCK ignore >/dev/null 2>&1
+            cmd appops set $pkg AUTO_START ignore >/dev/null 2>&1 || cmd appops set $pkg 10008 ignore >/dev/null 2>&1
+            am set-standby-bucket $pkg restricted >/dev/null 2>&1
+            am force-stop --user 0 $pkg >/dev/null 2>&1 || am force-stop $pkg >/dev/null 2>&1
+            echo "Đã khóa chống nhả Theme Tiếng Việt (.mtz)"
+            """.trimIndent()
+        } else {
+            """
+            pm enable --user 0 $pkg >/dev/null 2>&1
+            cmd appops set $pkg RUN_IN_BACKGROUND allow >/dev/null 2>&1
+            cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+            cmd appops set $pkg WAKE_LOCK allow >/dev/null 2>&1
+            am set-standby-bucket $pkg active >/dev/null 2>&1
+            echo "Đã mở lại ứng dụng Chủ đề để đổi gói .mtz mới"
+            """.trimIndent()
+        }
+        return ShizukuHelper.runShellCommand(cmd)
     }
 }
