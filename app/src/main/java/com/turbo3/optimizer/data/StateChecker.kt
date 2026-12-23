@@ -25,9 +25,11 @@ data class DeviceTweakState(
     val isVietnamTimezoneActive: Boolean,
     val hyperOsVersion: String,
     val isThemeAntiResetLocked: Boolean,
+    val isUsbSecurityEnabled: Boolean,
     val whitelistedPackages: Set<String>,
     val installedUserAndSystemPackages: Set<String>,
-    val disabledPackages: Set<String>
+    val disabledPackages: Set<String>,
+    val frozenPackages: Set<String>
 )
 
 object StateChecker {
@@ -37,6 +39,9 @@ object StateChecker {
         val installedRes = ShizukuHelper.runShellCommand("pm list packages --user 0")
         val disabledRes = ShizukuHelper.runShellCommand("pm list packages --user 0 -d")
         val wmSizeResult = ShizukuHelper.runShellCommand("wm size")
+        val bloatCheckPkgs = BloatwareList.items
+            .filter { it.safetyLevel != SafetyLevel.DO_NOT_TOUCH }
+            .joinToString(" ") { it.packageName }
         val propsResult = ShizukuHelper.runShellCommand(
             """
             echo "MIN=$(settings get system min_refresh_rate)"
@@ -47,9 +52,18 @@ object StateChecker {
             echo "PLOC=$(getprop persist.sys.locale)"
             echo "TZ=$(getprop persist.sys.timezone)"
             echo "OSVER=$(getprop ro.mi.os.version.name)"
+            echo "SEC_ADB=$(getprop persist.security.adbinput)"
             echo "THM_OPS=$(cmd appops get com.android.thememanager RUN_ANY_IN_BACKGROUND 2>/dev/null)"
             echo "J_APPOPS=$(cmd appops get com.xiaomi.joyose RUN_ANY_IN_BACKGROUND 2>/dev/null)"
             echo "J_SUSP=$(dumpsys package com.xiaomi.joyose 2>/dev/null | grep -i 'suspended=' | head -n 1)"
+            for p in $bloatCheckPkgs; do
+                ops=$(cmd appops get "${'$'}p" RUN_ANY_IN_BACKGROUND 2>/dev/null)
+                bkt=$(am get-standby-bucket --user 0 "${'$'}p" 2>/dev/null)
+                susp=$(dumpsys package "${'$'}p" 2>/dev/null | grep -i 'suspended=true' | head -n 1)
+                if [ -n "${'$'}susp" ] || echo "${'$'}ops" | grep -qiE 'ignore|deny' || [ "${'$'}bkt" = "45" ] || [ "${'$'}bkt" = "50" ]; then
+                    echo "FROZEN_PKG=${'$'}p"
+                fi
+            done
             """.trimIndent()
         )
         val whitelistRes = ShizukuHelper.runShellCommand("dumpsys deviceidle whitelist")
@@ -65,8 +79,17 @@ object StateChecker {
         val installedSet = parsePackageLines(installedRes.getOrDefault(""))
         val disabledSet = parsePackageLines(disabledRes.getOrDefault(""))
 
-        val kv = propsResult.getOrDefault("")
+        val propsOut = propsResult.getOrDefault("")
+        val frozenSet = propsOut.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("FROZEN_PKG=") }
+            .map { it.removePrefix("FROZEN_PKG=").trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+        val kv = propsOut
             .lineSequence()
+            .filter { !it.trim().startsWith("FROZEN_PKG=") }
             .mapNotNull { line ->
                 val idx = line.indexOf('=')
                 if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
@@ -75,7 +98,8 @@ object StateChecker {
 
         val jAppOps = kv["J_APPOPS"].orEmpty()
         val jSusp = kv["J_SUSP"].orEmpty()
-        val isJoyoseRestricted = jAppOps.contains("ignore", ignoreCase = true) ||
+        val isJoyoseRestricted = frozenSet.contains("com.xiaomi.joyose") ||
+            jAppOps.contains("ignore", ignoreCase = true) ||
             jAppOps.contains("deny", ignoreCase = true) ||
             jSusp.contains("suspended=true", ignoreCase = true)
 
@@ -113,6 +137,7 @@ object StateChecker {
         val isThemeLocked = thmOps.contains("ignore", ignoreCase = true) ||
             thmOps.contains("deny", ignoreCase = true) ||
             disabledSet.contains("com.android.thememanager")
+        val isUsbSecOn = kv["SEC_ADB"]?.trim() == "1"
 
         val whitelistedSet = parseWhitelistOutput(whitelistRes.getOrDefault(""))
 
@@ -133,9 +158,11 @@ object StateChecker {
                 isVietnamTimezoneActive = isVietnamTimezoneActive,
                 hyperOsVersion = hyperOsVer,
                 isThemeAntiResetLocked = isThemeLocked,
+                isUsbSecurityEnabled = isUsbSecOn,
                 whitelistedPackages = whitelistedSet,
                 installedUserAndSystemPackages = installedSet,
-                disabledPackages = disabledSet
+                disabledPackages = disabledSet,
+                frozenPackages = frozenSet
             )
         )
     }
@@ -161,11 +188,14 @@ object StateChecker {
         }
 
         val opsOut = ShizukuHelper.runShellCommand(
-            "cmd appops get $pkg RUN_ANY_IN_BACKGROUND 2>/dev/null; dumpsys package $pkg 2>/dev/null | grep -i 'suspended=' | head -n 1"
+            "cmd appops get $pkg RUN_ANY_IN_BACKGROUND 2>/dev/null; " +
+                "am get-standby-bucket --user 0 $pkg 2>/dev/null; " +
+                "dumpsys package $pkg 2>/dev/null | grep -i 'suspended=' | head -n 1"
         ).getOrDefault("")
         val isFrozen = opsOut.contains("ignore", ignoreCase = true) ||
             opsOut.contains("deny", ignoreCase = true) ||
-            opsOut.contains("suspended=true", ignoreCase = true)
+            opsOut.contains("suspended=true", ignoreCase = true) ||
+            opsOut.lineSequence().any { it.trim() == "45" || it.trim() == "50" }
 
         return Result.success(
             if (isFrozen) PackageState.SUSPENDED_OR_RESTRICTED else PackageState.ENABLED

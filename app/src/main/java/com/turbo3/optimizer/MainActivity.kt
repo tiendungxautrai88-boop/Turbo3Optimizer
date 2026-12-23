@@ -160,8 +160,9 @@ class MainActivity : ComponentActivity() {
                                 localPackages = localPackages,
                                 onBack = { screenName = ActiveScreen.DASHBOARD.name },
                                 onRequestPermission = ::promptShizukuOrToast,
+                                onOpenDevOptions = { openSystemAction(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS) },
                                 onDone = { msg ->
-                                    showToast(msg)
+                                    showToast(msg, long = true)
                                     refreshAll()
                                 }
                             )
@@ -541,6 +542,7 @@ private fun BloatwareSheet(
     localPackages: Set<String>,
     onBack: () -> Unit,
     onRequestPermission: () -> Unit,
+    onOpenDevOptions: () -> Unit,
     onDone: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -549,6 +551,8 @@ private fun BloatwareSheet(
     val knownInstalled = tweakState?.installedUserAndSystemPackages?.takeIf { it.isNotEmpty() }
         ?: localPackages
     val disabledSet = tweakState?.disabledPackages.orEmpty()
+    val frozenSet = tweakState?.frozenPackages.orEmpty()
+    val needUsbSec = tweakState != null && !tweakState.isUsbSecurityEnabled
 
     val selected = remember {
         mutableStateMapOf<String, Boolean>().apply {
@@ -597,6 +601,32 @@ private fun BloatwareSheet(
                 TextButton(onClick = onBack, enabled = !busy) { Text("Đóng") }
             }
 
+            if (needUsbSec) {
+                GlassCard(borderColor = colors.warm.copy(alpha = 0.8f)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            "⚠️ Chưa bật: Gỡ lỗi USB (Cài đặt bảo mật)",
+                            fontWeight = FontWeight.Bold,
+                            color = colors.warm
+                        )
+                        Text(
+                            "Xiaomi chặn gỡ hẳn icon app rác khi mục 'USB debugging (Security settings)' đang tắt. Hãy bấm nút dưới để bật (cần lắp SIM & đăng nhập Mi Account).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.text
+                        )
+                        OutlinedButton(
+                            onClick = onOpenDevOptions,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Mở Tùy chọn nhà phát triển để bật")
+                        }
+                    }
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -604,19 +634,22 @@ private fun BloatwareSheet(
                 items(BloatwareList.items, key = { it.packageName }) { app ->
                     val isLocked = app.safetyLevel == SafetyLevel.DO_NOT_TOUCH
                     val isPresent = knownInstalled.isEmpty() || knownInstalled.contains(app.packageName)
-                    val isDisabled = disabledSet.contains(app.packageName) ||
+                    val isFrozen = frozenSet.contains(app.packageName)
+                    val isInactive = disabledSet.contains(app.packageName) ||
+                        isFrozen ||
                         (knownInstalled.isNotEmpty() && !isPresent)
 
                     val statusBadge = when {
                         isLocked -> "CẤM ĐỤNG"
                         disabledSet.contains(app.packageName) -> "Đã tắt"
-                        knownInstalled.isNotEmpty() && !isPresent -> "Đã gỡ / Không có"
+                        knownInstalled.isNotEmpty() && !isPresent -> "Đã gỡ khỏi máy"
+                        isFrozen -> "Đã đóng băng (Tắt ngầm & TB)"
                         else -> "Đang bật"
                     }
 
                     val borderColor = when {
                         isLocked -> colors.warm.copy(alpha = 0.45f)
-                        !isDisabled -> colors.accent.copy(alpha = 0.35f)
+                        !isInactive -> colors.accent.copy(alpha = 0.35f)
                         else -> colors.glassBorder
                     }
 
@@ -670,10 +703,11 @@ private fun BloatwareSheet(
                             busy = true
                             var disabledCount = 0
                             var skippedCount = 0
+                            var firstReason: String? = null
                             val failed = withContext(Dispatchers.IO) {
                                 targets.mapNotNull { app ->
                                     val state = StateChecker.getPackageState(app.packageName).getOrNull()
-                                    if (state != PackageState.ENABLED && state != null) {
+                                    if (state == PackageState.UNINSTALLED_OR_MISSING || state == PackageState.DISABLED) {
                                         skippedCount++
                                         null
                                     } else {
@@ -682,6 +716,7 @@ private fun BloatwareSheet(
                                             disabledCount++
                                             null
                                         } else {
+                                            if (firstReason == null) firstReason = r.exceptionOrNull()?.message
                                             app.label
                                         }
                                     }
@@ -690,9 +725,9 @@ private fun BloatwareSheet(
                             busy = false
                             onDone(
                                 if (failed.isEmpty()) {
-                                    "Đã tắt $disabledCount gói (bỏ qua $skippedCount gói không có/đã tắt)"
+                                    "Đã xử lý $disabledCount gói (bỏ qua $skippedCount gói đã gỡ/tắt)"
                                 } else {
-                                    "Đã tắt $disabledCount gói; ROM chặn: ${failed.joinToString()}"
+                                    "Đã tắt $disabledCount gói. Lỗi (${failed.size} gói): ${firstReason ?: failed.joinToString()}"
                                 }
                             )
                         }

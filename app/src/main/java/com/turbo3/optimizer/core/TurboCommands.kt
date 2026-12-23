@@ -17,17 +17,19 @@ object TurboCommands {
         }
 
         if (enabled) {
-            // Khôi phục toàn diện: install-existing + enable + unsuspend + mở lại AppOps chạy nền
+            // Khôi phục toàn diện: install-existing + enable + unsuspend + mở lại thông báo & AppOps chạy nền
             ShizukuHelper.runShellCommand(
                 """
                 cmd package install-existing --user 0 $pkg >/dev/null 2>&1 || cmd package install-existing $pkg >/dev/null 2>&1
                 pm enable --user 0 $pkg >/dev/null 2>&1 || pm default-state --user 0 $pkg >/dev/null 2>&1
                 cmd package unsuspend --user 0 $pkg >/dev/null 2>&1 || pm unsuspend --user 0 $pkg >/dev/null 2>&1
+                cmd package set-distracting-restriction --user 0 $pkg >/dev/null 2>&1
                 cmd appops set $pkg RUN_IN_BACKGROUND allow >/dev/null 2>&1
                 cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
                 cmd appops set $pkg WAKE_LOCK allow >/dev/null 2>&1
                 cmd appops set $pkg START_FOREGROUND allow >/dev/null 2>&1
-                am set-standby-bucket $pkg active >/dev/null 2>&1
+                cmd appops set $pkg POST_NOTIFICATION allow >/dev/null 2>&1
+                am set-standby-bucket --user 0 $pkg active >/dev/null 2>&1 || am set-standby-bucket $pkg active >/dev/null 2>&1
                 echo "RESTORED"
                 """.trimIndent()
             )
@@ -44,14 +46,13 @@ object TurboCommands {
                 return Result.success("$pkg đã được tắt sẵn")
             }
 
-            // 1. Thử gỡ / vô hiệu hóa ở cấp PackageManager (User 0)
+            // 1. Ưu tiên disable-user & uninstall --user 0 để ẩn hoàn toàn icon khỏi màn hình chính
             val attempts = listOf(
-                "pm uninstall --user 0 $pkg",
-                "pm uninstall -k --user 0 $pkg",
-                "cmd package uninstall --user 0 $pkg",
-                "cmd package uninstall -k --user 0 $pkg",
                 "pm disable-user --user 0 $pkg",
-                "pm hide --user 0 $pkg"
+                "pm uninstall --user 0 $pkg",
+                "cmd package uninstall --user 0 $pkg",
+                "pm uninstall -k --user 0 $pkg",
+                "cmd package uninstall -k --user 0 $pkg"
             )
 
             var lastErr = "ROM khóa gỡ trực tiếp"
@@ -64,18 +65,28 @@ object TurboCommands {
                 res.exceptionOrNull()?.message?.let { lastErr = it }
             }
 
-            // 2. Cơ chế Đóng Băng Sâu (Deep Freeze) dành cho HyperOS 1.0/2.0 China khóa DELETE_SYSTEM_APP trên Joyose:
-            // Xóa dữ liệu cấu hình đám mây nhiệt + Suspend gói + Khóa sạch AppOps chạy nền + Restricted Bucket + Force-stop
+            // Kiểm tra xem người dùng đã bật "Gỡ lỗi USB (Cài đặt bảo mật)" trên Xiaomi chưa
+            val secAdb = ShizukuHelper.runShellCommand("getprop persist.security.adbinput").getOrDefault("").trim()
+
+            // 2. Cơ chế Đóng Băng Sâu (Deep Freeze) cho các gói HyperOS khóa cứng Failure [-1000]:
+            // Làm xám icon (suspend) + chặn mở app + chặn thông báo + xóa dữ liệu rác + khóa chạy nền
+            val adExtra = if (pkg.contains("AdSolution", true) || pkg.contains("msa", true) || pkg.contains("analytics", true)) {
+                "settings put global passport_ad_status OFF >/dev/null 2>&1"
+            } else ""
+
             val freezeRes = ShizukuHelper.runShellCommand(
                 """
+                $adExtra
                 cmd package suspend --user 0 $pkg >/dev/null 2>&1 || pm suspend --user 0 $pkg >/dev/null 2>&1
+                cmd package set-distracting-restriction --user 0 --flag hide-notifications --flag hide-from-suggestions $pkg >/dev/null 2>&1
                 pm clear --user 0 $pkg >/dev/null 2>&1
                 cmd appops set $pkg RUN_IN_BACKGROUND ignore >/dev/null 2>&1
                 cmd appops set $pkg RUN_ANY_IN_BACKGROUND ignore >/dev/null 2>&1
                 cmd appops set $pkg WAKE_LOCK ignore >/dev/null 2>&1
                 cmd appops set $pkg START_FOREGROUND ignore >/dev/null 2>&1
+                cmd appops set $pkg POST_NOTIFICATION ignore >/dev/null 2>&1
                 cmd appops set $pkg AUTO_START ignore >/dev/null 2>&1 || cmd appops set $pkg 10008 ignore >/dev/null 2>&1
-                am set-standby-bucket $pkg restricted >/dev/null 2>&1 || cmd usagestats set-standby-bucket $pkg restricted >/dev/null 2>&1
+                am set-standby-bucket --user 0 $pkg restricted >/dev/null 2>&1 || cmd usagestats set-standby-bucket $pkg restricted >/dev/null 2>&1
                 am force-stop --user 0 $pkg >/dev/null 2>&1 || am force-stop $pkg >/dev/null 2>&1
                 echo "FROZEN_OK"
                 """.trimIndent()
@@ -83,7 +94,11 @@ object TurboCommands {
 
             val afterFreeze = StateChecker.getPackageState(pkg).getOrNull()
             return if (afterFreeze != PackageState.ENABLED && freezeRes.isSuccess) {
-                Result.success("Đã đóng băng sâu $pkg (vượt khóa bảo vệ HyperOS)")
+                Result.success("Đã đóng băng $pkg")
+            } else if (secAdb != "1") {
+                Result.failure(
+                    RuntimeException("Hãy bật 'Gỡ lỗi USB (Cài đặt bảo mật)' trong Tùy chọn nhà phát triển!")
+                )
             } else {
                 Result.failure(RuntimeException("Không thể tắt $pkg: $lastErr"))
             }
