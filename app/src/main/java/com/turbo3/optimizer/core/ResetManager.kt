@@ -8,15 +8,18 @@ object ResetManager {
     fun resetAll(restoreBloatware: Boolean = false): Result<String> {
         val steps = mutableListOf<Pair<String, () -> Result<String>>>(
             "Joyose" to { TurboCommands.setJoyoseDisabled(false) },
-            "Resolution & DPI" to {
+            "Độ phân giải & DPI" to {
                 ShizukuHelper.runShellCommand("wm size reset && wm density reset")
             },
-            "Refresh Rate" to {
+            "Tần số quét" to {
                 ShizukuHelper.runShellCommand(
                     "settings delete system min_refresh_rate; " +
                         "settings delete system peak_refresh_rate; " +
                         "settings delete system user_refresh_rate"
                 )
+            },
+            "Hiệu ứng chuyển cảnh (1.0x)" to {
+                TurboCommands.setFastAnimations(false)
             }
         )
 

@@ -14,18 +14,32 @@ data class DeviceTweakState(
     val isFhdPlusActive: Boolean,
     val minRefreshRate: Float?,
     val userRefreshRate: Float?,
-    val isForce120HzActive: Boolean
+    val isForce120HzActive: Boolean,
+    val isFastAnimationActive: Boolean,
+    val isVirtualRamDisabled: Boolean,
+    val whitelistedPackages: Set<String>,
+    val installedUserAndSystemPackages: Set<String>,
+    val disabledPackages: Set<String>
 )
 
 object StateChecker {
 
     fun checkState(targetFhdSize: String = "1080x2400"): Result<DeviceTweakState> {
-        val joyoseStateResult = getPackageState("com.xiaomi.joyose")
+        // Gộp đọc nhiều thông số trong ít lần gọi shell hơn để giao diện phản hồi nhanh và mượt
+        val installedRes = ShizukuHelper.runShellCommand("pm list packages")
+        val disabledRes = ShizukuHelper.runShellCommand("pm list packages -d")
         val wmSizeResult = ShizukuHelper.runShellCommand("wm size")
-        val minRateResult = ShizukuHelper.runShellCommand("settings get system min_refresh_rate")
-        val userRateResult = ShizukuHelper.runShellCommand("settings get system user_refresh_rate")
+        val propsResult = ShizukuHelper.runShellCommand(
+            """
+            echo "MIN=$(settings get system min_refresh_rate)"
+            echo "USER=$(settings get system user_refresh_rate)"
+            echo "ANIM=$(settings get global animator_duration_scale)"
+            echo "EXTM=$(getprop persist.miui.extm.enable)"
+            """.trimIndent()
+        )
+        val whitelistRes = ShizukuHelper.runShellCommand("dumpsys deviceidle whitelist")
 
-        val firstError = listOf(joyoseStateResult, wmSizeResult, minRateResult, userRateResult)
+        val firstError = listOf(installedRes, disabledRes, wmSizeResult, propsResult)
             .firstOrNull { it.isFailure }
             ?.exceptionOrNull()
 
@@ -33,17 +47,36 @@ object StateChecker {
             return Result.failure(firstError)
         }
 
-        val joyoseState = joyoseStateResult.getOrDefault(PackageState.ENABLED)
-        val isJoyoseDisabled = joyoseState != PackageState.ENABLED
+        val installedSet = parsePackageLines(installedRes.getOrDefault(""))
+        val disabledSet = parsePackageLines(disabledRes.getOrDefault(""))
+
+        // Nếu Joyose nằm trong disabledSet hoặc không còn nằm trong installedSet (đã uninstall --user 0) => coi là đã tắt
+        val isJoyoseDisabled = disabledSet.contains("com.xiaomi.joyose") ||
+            !installedSet.contains("com.xiaomi.joyose")
 
         val wmSizeOut = wmSizeResult.getOrDefault("")
         val activeSize = parseOverrideOrPhysicalSize(wmSizeOut)
         val isFhdPlusActive = activeSize == targetFhdSize
 
-        val minRate = minRateResult.getOrDefault("").toFloatOrNull()
-        val userRate = userRateResult.getOrDefault("").toFloatOrNull()
+        val kv = propsResult.getOrDefault("")
+            .lineSequence()
+            .mapNotNull { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
+            }
+            .toMap()
+
+        val minRate = kv["MIN"]?.toFloatOrNull()
+        val userRate = kv["USER"]?.toFloatOrNull()
+        val animScale = kv["ANIM"]?.toFloatOrNull()
+        val extmProp = kv["EXTM"].orEmpty()
+
         val isForce120HzActive = (minRate != null && minRate >= 119f) &&
             (userRate == null || userRate >= 119f)
+        val isFastAnimationActive = animScale != null && animScale <= 0.6f
+        val isVirtualRamDisabled = extmProp == "0"
+
+        val whitelistedSet = parseWhitelistOutput(whitelistRes.getOrDefault(""))
 
         return Result.success(
             DeviceTweakState(
@@ -52,23 +85,33 @@ object StateChecker {
                 isFhdPlusActive = isFhdPlusActive,
                 minRefreshRate = minRate,
                 userRefreshRate = userRate,
-                isForce120HzActive = isForce120HzActive
+                isForce120HzActive = isForce120HzActive,
+                isFastAnimationActive = isFastAnimationActive,
+                isVirtualRamDisabled = isVirtualRamDisabled,
+                whitelistedPackages = whitelistedSet,
+                installedUserAndSystemPackages = installedSet,
+                disabledPackages = disabledSet
             )
         )
     }
 
     fun getPackageState(packageName: String): Result<PackageState> {
-        val disabledResult = ShizukuHelper.runShellCommand("pm list packages -d $packageName")
+        val pkg = packageName.trim()
+        if (!ShizukuHelper.isValidPackageName(pkg)) {
+            return Result.failure(IllegalArgumentException("Tên package không hợp lệ: $pkg"))
+        }
+
+        val disabledResult = ShizukuHelper.runShellCommand("pm list packages -d $pkg")
         if (disabledResult.isFailure) return Result.failure(disabledResult.exceptionOrNull()!!)
 
-        if (hasExactPackage(disabledResult.getOrDefault(""), packageName)) {
+        if (hasExactPackage(disabledResult.getOrDefault(""), pkg)) {
             return Result.success(PackageState.DISABLED)
         }
 
-        val installedResult = ShizukuHelper.runShellCommand("pm list packages $packageName")
+        val installedResult = ShizukuHelper.runShellCommand("pm list packages $pkg")
         if (installedResult.isFailure) return Result.failure(installedResult.exceptionOrNull()!!)
 
-        val state = if (hasExactPackage(installedResult.getOrDefault(""), packageName)) {
+        val state = if (hasExactPackage(installedResult.getOrDefault(""), pkg)) {
             PackageState.ENABLED
         } else {
             PackageState.UNINSTALLED_OR_MISSING
@@ -77,7 +120,32 @@ object StateChecker {
     }
 
     fun isPackageDisabled(packageName: String): Result<Boolean> {
-        return getPackageState(packageName).map { it == PackageState.DISABLED }
+        return getPackageState(packageName).map { it != PackageState.ENABLED }
+    }
+
+    private fun parsePackageLines(pmOutput: String): Set<String> {
+        return pmOutput.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("package:") }
+            .map { it.removePrefix("package:").trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
+
+    private fun parseWhitelistOutput(output: String): Set<String> {
+        // Hỗ trợ cả định dạng "system,com.pkg,10123" lẫn "com.pkg" trên từng dòng
+        return output.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { line ->
+                val parts = line.split(',')
+                when {
+                    parts.size >= 2 && ShizukuHelper.isValidPackageName(parts[1]) -> parts[1].trim()
+                    ShizukuHelper.isValidPackageName(line) -> line
+                    else -> null
+                }
+            }
+            .toSet()
     }
 
     private fun hasExactPackage(pmOutput: String, packageName: String): Boolean {

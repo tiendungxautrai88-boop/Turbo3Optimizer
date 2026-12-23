@@ -22,6 +22,7 @@ import com.turbo3.optimizer.core.ResetManager
 import com.turbo3.optimizer.core.ShizukuHelper
 import com.turbo3.optimizer.core.TurboCommands
 import com.turbo3.optimizer.data.DeviceTweakState
+import com.turbo3.optimizer.data.NotificationAppsList
 import com.turbo3.optimizer.data.SystemSnapshot
 import com.turbo3.optimizer.ui.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -35,13 +36,16 @@ fun DashboardScreen(
     shizukuGranted: Boolean,
     snapshot: SystemSnapshot?,
     tweakState: DeviceTweakState?,
+    installedLocalPackages: Set<String>,
     onRequestPermission: () -> Unit,
     onRefreshState: () -> Unit,
     onStatusMessage: (String) -> Unit,
+    onOpenNotifications: () -> Unit,
     onOpenBloatware: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
 
     val infiniteTransition = rememberInfiniteTransition(label = "liquidBg")
     val shift by infiniteTransition.animateFloat(
@@ -64,63 +68,101 @@ fun DashboardScreen(
             val result = withContext(Dispatchers.IO) { block() }
             busy = false
             result.fold(
-                onSuccess = {
-                    onStatusMessage("$label thành công")
+                onSuccess = { detail ->
+                    val msg = if (detail.isNotBlank() && detail.length < 90 && !detail.startsWith("OK")) {
+                        "$label: $detail"
+                    } else {
+                        "$label thành công"
+                    }
+                    onStatusMessage(msg)
                     onRefreshState()
                 },
                 onFailure = { err ->
                     onStatusMessage("$label lỗi: ${err.message ?: "không rõ"}")
+                    onRefreshState()
                 }
             )
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(TurboBg)
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(TurboAccent.copy(alpha = 0.22f), Color.Transparent),
-                    center = Offset(size.width * (0.2f + 0.5f * shift), size.height * 0.18f),
-                    radius = size.width * 0.75f
-                )
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(TurboWarm.copy(alpha = 0.16f), Color.Transparent),
-                    center = Offset(size.width * (0.85f - 0.45f * shift), size.height * 0.78f),
-                    radius = size.width * 0.7f
-                )
-            )
-        }
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) showResetConfirm = false },
+            title = { Text("Khôi phục mặc định?") },
+            text = {
+                Text("Đưa Joyose, độ phân giải 1.5K, tần số quét và tốc độ hiệu ứng về mặc định của HyperOS.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetConfirm = false
+                        runAction("Khôi phục mặc định") { ResetManager.resetAll(restoreBloatware = false) }
+                    }
+                ) {
+                    Text("Reset chuẩn")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            showResetConfirm = false
+                            runAction("Khôi phục toàn bộ + Bloatware") { ResetManager.resetAll(restoreBloatware = true) }
+                        }
+                    ) {
+                        Text("Bật lại cả Bloatware")
+                    }
+                    TextButton(onClick = { showResetConfirm = false }) {
+                        Text("Hủy")
+                    }
+                }
+            }
+        )
+    }
 
+    LiquidBackground(shift = shift) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Text(
-                    text = "TURBO 3 OPTIMIZER",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = TurboText
-                )
-                Text(
-                    text = if (snapshot != null) {
-                        "Device: ${snapshot.deviceCodename} • RAM trống: ${snapshot.availableRamMb}/${snapshot.totalRamMb} MB"
-                    } else {
-                        "Đang đọc thông tin thiết bị..."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TurboSubtext
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "TURBO 3 OPTIMIZER",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TurboText
+                        )
+                        Text(
+                            text = if (snapshot != null) {
+                                "Device: ${snapshot.deviceCodename} • RAM trống: ${snapshot.availableRamMb}/${snapshot.totalRamMb} MB"
+                            } else {
+                                "Đang đọc thông tin thiết bị..."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TurboSubtext
+                        )
+                    }
+                    if (busy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = TurboAccent
+                        )
+                    }
+                }
             }
 
+            // Thẻ trạng thái Shizuku + Nhiệt độ Pin/SoC
             item {
                 val borderColor by animateColorAsState(
                     targetValue = if (shizukuGranted) TurboAccent.copy(alpha = 0.65f) else TurboWarm.copy(alpha = 0.65f),
@@ -135,7 +177,7 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
                                 text = when {
                                     shizukuGranted -> "Shizuku: Đã cấp quyền"
@@ -171,14 +213,89 @@ fun DashboardScreen(
                 }
             }
 
+            // Khối nổi bật: Fix trễ thông báo Messenger, Zalo, FB, Telegram, Bank...
+            item {
+                val knownPkgs = tweakState?.installedUserAndSystemPackages?.takeIf { it.isNotEmpty() }
+                    ?: installedLocalPackages
+                val installedNotifApps = NotificationAppsList.items.filter { knownPkgs.contains(it.packageName) }
+                val whitelistedCount = installedNotifApps.count {
+                    tweakState?.whitelistedPackages?.contains(it.packageName) == true
+                }
+
+                GlassCard(borderColor = TurboAccent.copy(alpha = 0.45f)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column {
+                            Text(
+                                text = "Fix trễ thông báo HyperOS China",
+                                fontWeight = FontWeight.Bold,
+                                color = TurboText
+                            )
+                            val sub = if (installedNotifApps.isNotEmpty()) {
+                                "Phát hiện ${installedNotifApps.size} app (Messenger, Zalo, FB, Bank...) • Đã whitelist: $whitelistedCount/${installedNotifApps.size}"
+                            } else {
+                                "Mở khóa chạy nền, AutoStart & Doze cho Messenger, Zalo, FB, Telegram, Gmail, Ngân hàng..."
+                            }
+                            Text(sub, style = MaterialTheme.typography.bodySmall, color = TurboSubtext)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val targets = if (installedNotifApps.isNotEmpty()) {
+                                        installedNotifApps.map { it.packageName }
+                                    } else {
+                                        listOf(
+                                            "com.facebook.orca",
+                                            "com.facebook.katana",
+                                            "com.zing.zalo",
+                                            "org.telegram.messenger",
+                                            "com.google.android.gm",
+                                            "com.instagram.android"
+                                        )
+                                    }
+                                    runAction("Fix nhanh thông báo") {
+                                        TurboCommands.whitelistMultipleApps(targets).map { count ->
+                                            "Đã mở khóa $count ứng dụng"
+                                        }
+                                    }
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Fix tất cả ngay")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenNotifications,
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Chọn từng App")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                SectionLabel("HIỆU NĂNG & MÀN HÌNH")
+            }
+
             item {
                 TweakSwitchCard(
                     title = "Mở khóa hiệu năng (Tắt Joyose)",
-                    subtitle = "Bypass giới hạn nhiệt & FPS trên ROM nội địa",
+                    subtitle = "Gỡ/tắt giới hạn nhiệt & FPS game trên ROM nội địa (4 tầng fallback)",
                     checked = tweakState?.isJoyoseDisabled == true,
                     enabled = !busy,
                     onToggle = { checked ->
-                        runAction("Tắt/bật Joyose") { TurboCommands.setJoyoseDisabled(checked) }
+                        runAction("Joyose") { TurboCommands.setJoyoseDisabled(checked) }
                     }
                 )
             }
@@ -186,7 +303,8 @@ fun DashboardScreen(
             item {
                 TweakSwitchCard(
                     title = "Hạ độ phân giải (1.5K → FHD+)",
-                    subtitle = tweakState?.wmSizeRaw?.ifBlank { "1080x2400 khi bật" } ?: "1080x2400 khi bật",
+                    subtitle = tweakState?.wmSizeRaw?.replace("\n", " • ")?.ifBlank { "1080x2400 (425dpi) giảm tải GPU" }
+                        ?: "1080x2400 (425dpi) giảm tải GPU",
                     checked = tweakState?.isFhdPlusActive == true,
                     enabled = !busy,
                     onToggle = { checked ->
@@ -197,8 +315,8 @@ fun DashboardScreen(
 
             item {
                 TweakSwitchCard(
-                    title = "Ép tần số quét 120Hz",
-                    subtitle = "Đặt min/user refresh rate quanh 120Hz",
+                    title = "Ép tần số quét 120Hz toàn cục",
+                    subtitle = "Khóa min/peak/MIUI refresh rate ở 120Hz mượt mọi app",
                     checked = tweakState?.isForce120HzActive == true,
                     enabled = !busy,
                     onToggle = { checked ->
@@ -208,38 +326,83 @@ fun DashboardScreen(
             }
 
             item {
+                SectionLabel("MƯỢT HỆ THỐNG & TIẾT KIỆM PIN")
+            }
+
+            item {
+                TweakSwitchCard(
+                    title = "Tăng tốc chuyển cảnh (Animation 0.5x)",
+                    subtitle = "Giảm một nửa độ trễ mở/đóng app trên HyperOS",
+                    checked = tweakState?.isFastAnimationActive == true,
+                    enabled = !busy,
+                    onToggle = { checked ->
+                        runAction("Tốc độ chuyển cảnh") { TurboCommands.setFastAnimations(checked) }
+                    }
+                )
+            }
+
+            item {
+                TweakSwitchCard(
+                    title = "Tắt RAM ảo (Memory Extension)",
+                    subtitle = "Bảo vệ chip nhớ UFS 4.0 và giảm khựng đa nhiệm",
+                    checked = tweakState?.isVirtualRamDisabled == true,
+                    enabled = !busy,
+                    onToggle = { checked ->
+                        runAction("RAM ảo") { TurboCommands.setVirtualRamDisabled(checked) }
+                    }
+                )
+            }
+
+            item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
+                    OutlinedButton(
                         onClick = {
-                            runAction("Whitelist Zalo") {
-                                TurboCommands.whitelistNotificationApp("com.zing.zalo")
+                            runAction("Tối ưu pin & mạng ngầm") {
+                                TurboCommands.applyHyperOsBatteryNetworkTune()
                             }
                         },
                         enabled = !busy,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Fix trễ Zalo")
+                        Text("Tắt quét & Log ngầm")
                     }
                     OutlinedButton(
-                        onClick = onOpenBloatware,
+                        onClick = {
+                            onStatusMessage("Đang tối ưu ART (có thể mất 20–60 giây)...")
+                            runAction("Biên dịch tối ưu ART") {
+                                TurboCommands.runArtDexOptimization()
+                            }
+                        },
                         enabled = !busy,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Bloatware")
+                        Text("Tối ưu ART (Mượt)")
                     }
                 }
             }
 
             item {
-                OutlinedButton(
-                    onClick = { runAction("Khôi phục mặc định") { ResetManager.resetAll() } },
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Reset toàn bộ về mặc định")
+                    Button(
+                        onClick = onOpenBloatware,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Dọn Bloatware China")
+                    }
+                    OutlinedButton(
+                        onClick = { showResetConfirm = true },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Reset mặc định")
+                    }
                 }
             }
         }
@@ -247,7 +410,48 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun GlassCard(
+fun LiquidBackground(
+    shift: Float,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TurboBg)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(TurboAccent.copy(alpha = 0.22f), Color.Transparent),
+                    center = Offset(size.width * (0.18f + 0.52f * shift), size.height * 0.16f),
+                    radius = size.width * 0.78f
+                )
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(TurboWarm.copy(alpha = 0.16f), Color.Transparent),
+                    center = Offset(size.width * (0.85f - 0.45f * shift), size.height * 0.80f),
+                    radius = size.width * 0.72f
+                )
+            )
+        }
+        content()
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        color = TurboAccent,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+    )
+}
+
+@Composable
+fun GlassCard(
     borderColor: Color = TurboGlassBorder,
     content: @Composable () -> Unit
 ) {
