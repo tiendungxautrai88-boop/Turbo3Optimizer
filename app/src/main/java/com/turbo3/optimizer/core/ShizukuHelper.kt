@@ -10,6 +10,7 @@ import java.util.concurrent.TimeoutException
 
 object ShizukuHelper {
     const val REQUEST_CODE = 1001
+    private const val EXIT_MARKER = "__T3_EXIT__:"
     private val PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
     private val ioExecutor = Executors.newCachedThreadPool()
 
@@ -45,10 +46,22 @@ object ShizukuHelper {
             return Result.failure(IllegalStateException("Chưa cấp quyền Shizuku"))
         }
         return try {
+            // Gộp stderr vào stdout và in mã thoát trực tiếp từ shell để không bao giờ phụ thuộc
+            // ShizukuRemoteProcess.exitValue() / waitFor(timeout) (nguồn gây lỗi "process hasn't exited").
+            val wrappedCommand = buildString {
+                append("(\n")
+                append(command)
+                append("\n) 2>&1\n")
+                append("__t3_ec=$?\n")
+                append("printf '\\n")
+                append(EXIT_MARKER)
+                append("%d\\n' \"\$__t3_ec\"")
+            }
+
             val process = try {
                 newProcessMethod.invoke(
                     null,
-                    arrayOf("sh", "-c", command),
+                    arrayOf("sh", "-c", wrappedCommand),
                     null,
                     null
                 ) as Process
@@ -59,30 +72,38 @@ object ShizukuHelper {
             val outFuture = ioExecutor.submit(Callable {
                 process.inputStream.bufferedReader().use { it.readText() }
             })
-            val errFuture = ioExecutor.submit(Callable {
-                process.errorStream.bufferedReader().use { it.readText() }
-            })
-            // QUAN TRỌNG: ShizukuRemoteProcess chỉ override waitFor() không tham số.
-            // Tuyệt đối không gọi process.waitFor(timeout, unit) vì sẽ ném "process hasn't exited".
-            val waitFuture = ioExecutor.submit(Callable {
-                process.waitFor()
-            })
+            ioExecutor.submit {
+                runCatching { process.errorStream.bufferedReader().use { it.readText() } }
+            }
 
-            val code = try {
-                waitFuture.get(timeoutSeconds, TimeUnit.SECONDS)
+            val rawOutput = try {
+                outFuture.get(timeoutSeconds, TimeUnit.SECONDS)
             } catch (_: TimeoutException) {
                 runCatching { process.destroy() }
-                waitFuture.cancel(true)
+                outFuture.cancel(true)
                 return Result.failure(RuntimeException("Lệnh chạy quá thời gian (${timeoutSeconds}s)"))
             }
 
-            val output = runCatching { outFuture.get(5, TimeUnit.SECONDS) }.getOrDefault("").trim()
-            val error = runCatching { errFuture.get(5, TimeUnit.SECONDS) }.getOrDefault("").trim()
+            // Thu dọn tiến trình từ xa trong nền, bọc runCatching tuyệt đối
+            ioExecutor.submit {
+                runCatching { process.waitFor() }
+                runCatching { process.destroy() }
+            }
 
-            val combined = if (error.isNotEmpty() && output.isNotEmpty()) "$output\n$error"
-            else error.ifEmpty { output }
+            val lines = rawOutput.lines()
+            val markerIdx = lines.indexOfLast { it.trim().startsWith(EXIT_MARKER) }
+            val code = if (markerIdx >= 0) {
+                lines[markerIdx].trim().removePrefix(EXIT_MARKER).toIntOrNull() ?: 0
+            } else {
+                0
+            }
+            val cleanOutput = if (markerIdx >= 0) {
+                lines.subList(0, markerIdx).joinToString("\n").trim()
+            } else {
+                rawOutput.trim()
+            }
 
-            val hasPmFailure = combined.lineSequence().any { line ->
+            val hasPmFailure = cleanOutput.lineSequence().any { line ->
                 val t = line.trim()
                 t.startsWith("Failure [", ignoreCase = true) ||
                     t.startsWith("SecurityException:", ignoreCase = true) ||
@@ -91,9 +112,9 @@ object ShizukuHelper {
             }
 
             if (code == 0 && !hasPmFailure) {
-                Result.success(output)
+                Result.success(cleanOutput)
             } else {
-                val msg = combined.ifBlank { "Exit code $code" }
+                val msg = cleanOutput.ifBlank { "Exit code $code" }
                 Result.failure(RuntimeException(msg))
             }
         } catch (e: Throwable) {
