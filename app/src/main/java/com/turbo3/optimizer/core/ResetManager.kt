@@ -20,6 +20,13 @@ object ResetManager {
             },
             "Hiệu ứng chuyển cảnh (1.0x)" to {
                 TurboCommands.setFastAnimations(false)
+            },
+            "Chế độ Pin & Làm mát" to {
+                TurboCommands.setCoolDailyMode(false)
+                TurboCommands.setDeepBatterySaverMode(false)
+            },
+            "Chế độ Không làm phiền Game" to {
+                ShizukuHelper.runShellCommand("cmd notification set_dnd off >/dev/null 2>&1; settings put secure speed_mode 0 >/dev/null 2>&1")
             }
         )
 

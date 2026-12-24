@@ -26,6 +26,8 @@ data class DeviceTweakState(
     val hyperOsVersion: String,
     val isThemeAntiResetLocked: Boolean,
     val isUsbSecurityEnabled: Boolean,
+    val isCoolDailyModeActive: Boolean,
+    val isDeepBatterySaverActive: Boolean,
     val whitelistedPackages: Set<String>,
     val installedUserAndSystemPackages: Set<String>,
     val disabledPackages: Set<String>,
@@ -53,6 +55,10 @@ object StateChecker {
             echo "TZ=$(getprop persist.sys.timezone)"
             echo "OSVER=$(getprop ro.mi.os.version.name)"
             echo "SEC_ADB=$(getprop persist.security.adbinput)"
+            echo "FREEZER=$(settings get global cached_apps_freezer)"
+            echo "SPEED=$(settings get secure speed_mode)"
+            echo "MOB_ON=$(settings get global mobile_data_always_on)"
+            echo "WIFI_SC=$(settings get global wifi_scan_always_enabled)"
             echo "THM_OPS=$(cmd appops get com.android.thememanager RUN_ANY_IN_BACKGROUND 2>/dev/null)"
             echo "J_APPOPS=$(cmd appops get com.xiaomi.joyose RUN_ANY_IN_BACKGROUND 2>/dev/null)"
             echo "J_SUSP=$(dumpsys package com.xiaomi.joyose 2>/dev/null | grep -i 'suspended=' | head -n 1)"
@@ -138,6 +144,9 @@ object StateChecker {
             thmOps.contains("deny", ignoreCase = true) ||
             disabledSet.contains("com.android.thememanager")
         val isUsbSecOn = kv["SEC_ADB"]?.trim() == "1"
+        val isCoolDaily = kv["FREEZER"]?.trim().equals("enabled", ignoreCase = true) &&
+            kv["SPEED"]?.trim() != "1"
+        val isDeepBattery = kv["MOB_ON"]?.trim() == "0" && kv["WIFI_SC"]?.trim() == "0"
 
         val whitelistedSet = parseWhitelistOutput(whitelistRes.getOrDefault(""))
 
@@ -159,6 +168,8 @@ object StateChecker {
                 hyperOsVersion = hyperOsVer,
                 isThemeAntiResetLocked = isThemeLocked,
                 isUsbSecurityEnabled = isUsbSecOn,
+                isCoolDailyModeActive = isCoolDaily,
+                isDeepBatterySaverActive = isDeepBattery,
                 whitelistedPackages = whitelistedSet,
                 installedUserAndSystemPackages = installedSet,
                 disabledPackages = disabledSet,

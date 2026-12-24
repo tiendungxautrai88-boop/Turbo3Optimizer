@@ -26,6 +26,8 @@ import com.turbo3.optimizer.core.ResetManager
 import com.turbo3.optimizer.core.ShizukuHelper
 import com.turbo3.optimizer.core.TurboCommands
 import com.turbo3.optimizer.data.DeviceTweakState
+import com.turbo3.optimizer.data.GameAppsList
+import com.turbo3.optimizer.data.GameProfileMode
 import com.turbo3.optimizer.data.NotificationAppsList
 import com.turbo3.optimizer.data.SystemSnapshot
 import com.turbo3.optimizer.ui.theme.*
@@ -46,6 +48,7 @@ fun DashboardScreen(
     onRequestPermission: () -> Unit,
     onRefreshState: () -> Unit,
     onStatusMessage: (String) -> Unit,
+    onOpenGameTurbo: () -> Unit,
     onOpenVietnamize: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenBloatware: () -> Unit
@@ -145,7 +148,7 @@ fun DashboardScreen(
                 ) {
                     Column {
                         Text(
-                            text = "TỐI ƯU HÓA TURBO 3 • v2.3",
+                            text = "TỐI ƯU HÓA TURBO 3 • v2.4",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = colors.text
@@ -411,6 +414,123 @@ fun DashboardScreen(
             }
 
             item {
+                SectionLabel("GAME TURBO PRO & HẠ NHIỆT LÀM MÁT")
+            }
+
+            // Khối nổi bật: GAME TURBO PRO (Mượt & Mát máy)
+            item {
+                val knownPkgs = tweakState?.installedUserAndSystemPackages?.takeIf { it.isNotEmpty() }
+                    ?: installedLocalPackages
+                val detectedGames = GameAppsList.presets.filter { knownPkgs.contains(it.packageName) }
+
+                GlassCard(borderColor = colors.accent.copy(alpha = 0.65f)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column {
+                            Text(
+                                text = "🎮 Game Turbo Pro (Mượt 120FPS & Mát Máy)",
+                                fontWeight = FontWeight.Bold,
+                                color = colors.text
+                            )
+                            val gameSub = if (detectedGames.isNotEmpty()) {
+                                "Đã nhận diện ${detectedGames.size} game (${detectedGames.take(3).joinToString { it.label }}...) • Tối ưu Render GPU, RAM & Nhiệt độ"
+                            } else {
+                                "3 chế độ: Mượt & Mát (-3~5°C) • Bung Max FPS 120Hz • Siêu Mát Tiết Kiệm Pin"
+                            }
+                            Text(gameSub, style = MaterialTheme.typography.bodySmall, color = colors.subtext)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val targets = if (detectedGames.isNotEmpty()) {
+                                        detectedGames.map { it.packageName }
+                                    } else {
+                                        GameAppsList.presets.take(6).map { it.packageName }
+                                    }
+                                    runAction("Game Turbo Mượt & Mát") {
+                                        TurboCommands.applyGameTurboProfile(
+                                            packages = targets,
+                                            mode = GameProfileMode.COOL_SMOOTH,
+                                            enableDnd = false
+                                        )
+                                    }
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Kích hoạt Mượt & Mát")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenGameTurbo,
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Mở Game Turbo Pro")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Khối Hạ nhiệt & Làm mát máy tức thì
+            item {
+                val batTemp = snapshot?.batteryTempC
+                val socTemp = snapshot?.maxThermalZoneTempC
+                val isHot = (batTemp != null && batTemp >= 39f) || (socTemp != null && socTemp >= 58f)
+                GlassCard(borderColor = if (isHot) colors.warm.copy(alpha = 0.75f) else colors.glassBorder) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = if (isHot) "❄️ Máy đang ấm/nóng — Cần hạ nhiệt" else "❄️ Làm mát & Giảm nhiệt độ máy",
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isHot) colors.warm else colors.text
+                                )
+                                Text(
+                                    text = "Pin: ${batTemp?.let { "${it}°C" } ?: "--"} • SoC: ${socTemp?.let { String.format(Locale.US, "%.1f°C", it) } ?: "--"} • Cắt tiến trình ăn ngầm & hạ xung nhiệt",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.subtext
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    runAction("Hạ nhiệt máy") { TurboCommands.coolDownDeviceNow() }
+                                },
+                                enabled = !busy
+                            ) {
+                                Text("Hạ nhiệt ngay")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                TweakSwitchCard(
+                    title = "Chế độ Sài Máy Mát Mẻ (Cool Daily)",
+                    subtitle = "Đóng băng CPU app nền (Freezer) + Chặn tự ép xung ngầm + Quét động 60-120Hz",
+                    checked = tweakState?.isCoolDailyModeActive == true,
+                    enabled = !busy,
+                    onToggle = { checked ->
+                        runAction("Chế độ Sài Máy Mát") { TurboCommands.setCoolDailyMode(checked) }
+                    }
+                )
+            }
+
+            item {
                 SectionLabel("HIỆU NĂNG & MÀN HÌNH")
             }
 
@@ -455,7 +575,19 @@ fun DashboardScreen(
             }
 
             item {
-                SectionLabel("MƯỢT HỆ THỐNG & TIẾT KIỆM PIN")
+                SectionLabel("TỐI ƯU ROM, BỘ NHỚ ĐỆM & TIẾT KIỆM PIN")
+            }
+
+            item {
+                TweakSwitchCard(
+                    title = "Siêu Tiết Kiệm Pin Ngầm (Deep Battery)",
+                    subtitle = "Ngắt 4G/5G chạy ngầm khi có Wi-Fi + Tắt quét Wi-Fi/BLE/Log + Adaptive Battery",
+                    checked = tweakState?.isDeepBatterySaverActive == true,
+                    enabled = !busy,
+                    onToggle = { checked ->
+                        runAction("Tiết kiệm pin sâu") { TurboCommands.setDeepBatterySaverMode(checked) }
+                    }
+                )
             }
 
             item {
@@ -487,28 +619,28 @@ fun DashboardScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedButton(
+                    Button(
                         onClick = {
-                            runAction("Tối ưu pin & mạng ngầm") {
-                                TurboCommands.applyHyperOsBatteryNetworkTune()
+                            runAction("Xóa bộ nhớ đệm") {
+                                TurboCommands.cleanSystemCacheAndRam()
                             }
                         },
                         enabled = !busy,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Tắt quét & Log ngầm")
+                        Text("Xóa bộ nhớ đệm")
                     }
                     OutlinedButton(
                         onClick = {
-                            onStatusMessage("Đang tối ưu ART (có thể mất 20–60 giây)...")
-                            runAction("Biên dịch tối ưu ART") {
-                                TurboCommands.runArtDexOptimization()
+                            onStatusMessage("Đang tối ưu ROM, TRIM UFS 4.0 & ART (20–60 giây)...")
+                            runAction("Tối ưu ROM sâu") {
+                                TurboCommands.optimizeRomDeep()
                             }
                         },
                         enabled = !busy,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Tối ưu ART (Mượt)")
+                        Text("Tối ưu ROM & ART")
                     }
                 }
             }

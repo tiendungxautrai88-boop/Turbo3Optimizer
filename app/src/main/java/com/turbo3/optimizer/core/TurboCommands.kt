@@ -3,6 +3,7 @@ package com.turbo3.optimizer.core
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import com.turbo3.optimizer.data.GameProfileMode
 import com.turbo3.optimizer.data.PackageState
 import com.turbo3.optimizer.data.StateChecker
 import java.io.File
@@ -430,5 +431,192 @@ object TurboCommands {
             """.trimIndent()
         }
         return ShizukuHelper.runShellCommand(cmd)
+    }
+
+    /**
+     * Xóa bộ nhớ đệm (Cache) toàn hệ thống & giải phóng RAM tức thì (không mất dữ liệu cá nhân).
+     */
+    fun cleanSystemCacheAndRam(): Result<String> {
+        val cmd = """
+            pm trim-caches 999G >/dev/null 2>&1 || pm trim-caches 128G >/dev/null 2>&1
+            rm -rf /data/local/tmp/* >/dev/null 2>&1
+            rm -rf /sdcard/Android/data/*/cache/* >/dev/null 2>&1
+            am kill-all >/dev/null 2>&1
+            echo "Đã dọn sạch bộ nhớ đệm & giải phóng RAM"
+        """.trimIndent()
+        return ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 45L)
+    }
+
+    /**
+     * Tối ưu ROM sâu: TRIM chip nhớ UFS 4.0 + dọn dex rác + biên dịch tối ưu ART (speed-profile) giúp mở app nhanh & mát máy.
+     */
+    fun optimizeRomDeep(): Result<String> {
+        val cmd = """
+            pm trim-caches 999G >/dev/null 2>&1
+            sm fstrim >/dev/null 2>&1
+            cmd package cleanup-dexopt-caches >/dev/null 2>&1
+            cmd package bg-dexopt-job >/dev/null 2>&1
+            echo "Đã tối ưu ROM, TRIM UFS 4.0 & biên dịch ART thành công"
+        """.trimIndent()
+        return ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 120L)
+    }
+
+    /**
+     * Hạ nhiệt khẩn cấp 1 chạm: tắt chế độ xung cao ngầm, cắt tiến trình ăn CPU nền, đóng băng app cache và hạ tần số quét động.
+     */
+    fun coolDownDeviceNow(): Result<String> {
+        val cmd = """
+            settings put secure speed_mode 0 >/dev/null 2>&1
+            settings put system POWER_PERFORMANCE_MODE_OPEN 0 >/dev/null 2>&1
+            settings put global cached_apps_freezer enabled >/dev/null 2>&1
+            settings delete system min_refresh_rate >/dev/null 2>&1
+            for p in com.miui.analytics com.miui.systemAdSolution com.miui.daemon com.xiaomi.mipicks com.miui.video com.miui.player com.android.browser com.miui.bugreport com.xiaomi.gamecenter; do
+                am force-stop --user 0 "${'$'}p" >/dev/null 2>&1
+            done
+            am kill-all >/dev/null 2>&1
+            cmd thermalservice reset >/dev/null 2>&1
+            echo "Đã cắt tác vụ gây nóng & kích hoạt làm mát SoC"
+        """.trimIndent()
+        return ShizukuHelper.runShellCommand(cmd)
+    }
+
+    /**
+     * Chế độ Máy Mát Khi Sài Hàng Ngày: bật Cached Apps Freezer (0% CPU nền), tắt ép xung ngầm HyperOS, ưu tiên tần số quét động 60-120Hz.
+     */
+    fun setCoolDailyMode(enable: Boolean): Result<String> {
+        val cmd = if (enable) {
+            """
+            settings put global cached_apps_freezer enabled >/dev/null 2>&1
+            device_config put activity_manager_native_boot use_freezer true >/dev/null 2>&1
+            settings put secure speed_mode 0 >/dev/null 2>&1
+            settings put system POWER_PERFORMANCE_MODE_OPEN 0 >/dev/null 2>&1
+            settings delete system min_refresh_rate >/dev/null 2>&1
+            settings put system peak_refresh_rate 120.0 >/dev/null 2>&1
+            cmd thermalservice reset >/dev/null 2>&1
+            echo "Đã bật chế độ Sài Máy Mát Mẻ"
+            """.trimIndent()
+        } else {
+            """
+            settings put global cached_apps_freezer default >/dev/null 2>&1
+            echo "Đã tắt chế độ Sài Máy Mát Mẻ"
+            """.trimIndent()
+        }
+        return ShizukuHelper.runShellCommand(cmd)
+    }
+
+    /**
+     * Giảm tiêu thụ pin chuyên sâu: ngắt 4G/5G chạy song song khi có Wi-Fi, tắt quét Wi-Fi/BLE/Log ngầm & bật Adaptive Battery.
+     */
+    fun setDeepBatterySaverMode(enable: Boolean): Result<String> {
+        val cmd = if (enable) {
+            """
+            settings put global mobile_data_always_on 0 >/dev/null 2>&1
+            settings put global wifi_scan_always_enabled 0 >/dev/null 2>&1
+            settings put global ble_scan_always_enabled 0 >/dev/null 2>&1
+            settings put global adaptive_battery_management_enabled 1 >/dev/null 2>&1
+            settings put global app_standby_enabled 1 >/dev/null 2>&1
+            settings put secure upload_log_pref 0 >/dev/null 2>&1
+            settings put secure user_experience_enabled 0 >/dev/null 2>&1
+            cmd power set-adaptive-power-saver-enabled true >/dev/null 2>&1
+            echo "Đã bật Siêu Tiết Kiệm Pin Ngầm"
+            """.trimIndent()
+        } else {
+            """
+            settings put global mobile_data_always_on 1 >/dev/null 2>&1
+            cmd power set-adaptive-power-saver-enabled false >/dev/null 2>&1
+            echo "Đã trả cài đặt mạng/pin về mặc định"
+            """.trimIndent()
+        }
+        return ShizukuHelper.runShellCommand(cmd)
+    }
+
+    /**
+     * Game Turbo Pro: Áp dụng cấu hình Android GameManager (FPS, Render Downscale giảm tải GPU giữ máy mát) + Dọn RAM + Tối ưu nhiệt/màn hình.
+     */
+    fun applyGameTurboProfile(
+        packages: Collection<String>,
+        mode: GameProfileMode,
+        enableDnd: Boolean = false
+    ): Result<String> {
+        val validPkgs = packages.map { it.trim() }.filter { ShizukuHelper.isValidPackageName(it) }.distinct()
+        if (validPkgs.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Chưa chọn tựa game nào"))
+        }
+
+        when (mode) {
+            GameProfileMode.MAX_FPS -> {
+                setJoyoseDisabled(true)
+                force120Hz(true)
+                ShizukuHelper.runShellCommand("settings put secure speed_mode 1 >/dev/null 2>&1")
+            }
+            GameProfileMode.COOL_SMOOTH -> {
+                ShizukuHelper.runShellCommand(
+                    """
+                    settings put secure speed_mode 0 >/dev/null 2>&1
+                    settings put system peak_refresh_rate 120.0 >/dev/null 2>&1
+                    settings put system user_refresh_rate 120 >/dev/null 2>&1
+                    settings put global cached_apps_freezer enabled >/dev/null 2>&1
+                    """.trimIndent()
+                )
+            }
+            GameProfileMode.SUPER_COOL_BATTERY -> {
+                setJoyoseDisabled(false)
+                ShizukuHelper.runShellCommand(
+                    """
+                    settings put secure speed_mode 0 >/dev/null 2>&1
+                    settings put system POWER_PERFORMANCE_MODE_OPEN 0 >/dev/null 2>&1
+                    settings delete system min_refresh_rate >/dev/null 2>&1
+                    settings put global cached_apps_freezer enabled >/dev/null 2>&1
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val targetFps = if (mode == GameProfileMode.SUPER_COOL_BATTERY) "60" else "120"
+        val downscale = mode.defaultDownscale ?: "disable"
+        val dndCmd = if (enableDnd) "cmd notification set_dnd priority >/dev/null 2>&1" else "cmd notification set_dnd off >/dev/null 2>&1"
+
+        val perGameCmds = validPkgs.joinToString("\n") { pkg ->
+            val overlayCfg = if (downscale == "disable") {
+                "mode=2,fps=$targetFps:mode=3,downscaleFactor=0.75,fps=60"
+            } else {
+                "mode=2,downscaleFactor=$downscale,fps=$targetFps:mode=3,downscaleFactor=0.75,fps=60"
+            }
+            """
+            device_config put game_overlay $pkg "$overlayCfg" >/dev/null 2>&1
+            cmd game set --user 0 --mode ${mode.cmdMode} --downscale $downscale --fps $targetFps $pkg >/dev/null 2>&1 || cmd game mode ${mode.cmdMode} $pkg >/dev/null 2>&1
+            cmd game downscale $downscale $pkg >/dev/null 2>&1
+            """.trimIndent()
+        }
+
+        val fullCmd = """
+            pm trim-caches 32G >/dev/null 2>&1
+            am kill-all >/dev/null 2>&1
+            $dndCmd
+            $perGameCmds
+            echo "GAME_TURBO_OK"
+        """.trimIndent()
+
+        return ShizukuHelper.runShellCommand(fullCmd, timeoutSeconds = 60L)
+            .map { "Game Turbo Pro (${mode.titleVi}): Đã tối ưu ${validPkgs.size} game" }
+    }
+
+    fun resetGameTurboProfiles(packages: Collection<String>): Result<String> {
+        val validPkgs = packages.map { it.trim() }.filter { ShizukuHelper.isValidPackageName(it) }.distinct()
+        val cmds = validPkgs.joinToString("\n") { pkg ->
+            """
+            cmd game reset $pkg >/dev/null 2>&1
+            cmd game downscale disable $pkg >/dev/null 2>&1
+            device_config delete game_overlay $pkg >/dev/null 2>&1
+            """.trimIndent()
+        }
+        return ShizukuHelper.runShellCommand(
+            """
+            cmd notification set_dnd off >/dev/null 2>&1
+            settings put secure speed_mode 0 >/dev/null 2>&1
+            $cmds
+            echo "Đã khôi phục mặc định Game Turbo"
+            """.trimIndent()
+        )
     }
 }

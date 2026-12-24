@@ -41,6 +41,7 @@ import rikka.shizuku.Shizuku
 
 private enum class ActiveScreen {
     DASHBOARD,
+    GAME_TURBO,
     VIETNAMIZE,
     NOTIFICATIONS,
     BLOATWARE
@@ -50,7 +51,8 @@ data class InstalledAppItem(
     val packageName: String,
     val label: String,
     val category: String,
-    val isPreset: Boolean
+    val isPreset: Boolean,
+    val isGame: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
@@ -128,6 +130,19 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), color = colors.bg) {
                     Crossfade(targetState = currentScreen, label = "screenTransition") { screen ->
                         when (screen) {
+                            ActiveScreen.GAME_TURBO -> GameTurboProSheet(
+                                snapshot = snapshot,
+                                userApps = userApps,
+                                tweakState = state,
+                                onBack = { screenName = ActiveScreen.DASHBOARD.name },
+                                onRequestPermission = ::promptShizukuOrToast,
+                                onLaunchGame = ::launchInstalledPackage,
+                                onDone = { msg ->
+                                    showToast(msg, long = true)
+                                    refreshAll()
+                                }
+                            )
+
                             ActiveScreen.VIETNAMIZE -> VietnamizeRomSheet(
                                 tweakState = state,
                                 userApps = userApps,
@@ -181,6 +196,7 @@ class MainActivity : ComponentActivity() {
                                 onRequestPermission = ::promptShizukuOrToast,
                                 onRefreshState = { refreshAll() },
                                 onStatusMessage = ::showToast,
+                                onOpenGameTurbo = { screenName = ActiveScreen.GAME_TURBO.name },
                                 onOpenVietnamize = { screenName = ActiveScreen.VIETNAMIZE.name },
                                 onOpenNotifications = { screenName = ActiveScreen.NOTIFICATIONS.name },
                                 onOpenBloatware = { screenName = ActiveScreen.BLOATWARE.name }
@@ -256,11 +272,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun launchInstalledPackage(targetPkg: String) {
+        val launch = packageManager.getLaunchIntentForPackage(targetPkg)
+        if (launch != null) {
+            runCatching { startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                .onFailure { showToast("Không mở được $targetPkg") }
+        } else {
+            showToast("Chưa cài đặt $targetPkg trên máy")
+        }
+    }
+
     private fun syncShizukuFlags() {
         shizukuConnectedState.value = ShizukuHelper.isAvailable()
         shizukuGrantedState.value = ShizukuHelper.hasPermission()
     }
 
+    @Suppress("DEPRECATION")
     private fun loadLocalInstalledApps(): Pair<Set<String>, List<InstalledAppItem>> {
         val pm = packageManager
         val apps = runCatching {
@@ -269,6 +296,7 @@ class MainActivity : ComponentActivity() {
 
         val pkgSet = apps.map { it.packageName }.toSet()
         val presetMap = NotificationAppsList.items.associateBy { it.packageName }
+        val gamePresetMap = GameAppsList.presets.associateBy { it.packageName }
 
         val merged = mutableListOf<InstalledAppItem>()
         // 1. Đưa toàn bộ app trong danh sách gợi ý đang có trên máy lên đầu
@@ -278,24 +306,30 @@ class MainActivity : ComponentActivity() {
                     packageName = preset.packageName,
                     label = preset.label,
                     category = preset.category,
-                    isPreset = true
+                    isPreset = true,
+                    isGame = false
                 )
             }
         }
-        // 2. Bổ sung mọi ứng dụng người dùng tự cài khác trên máy để không sót bất kỳ app nào
+        // 2. Bổ sung mọi ứng dụng & tựa game người dùng tự cài trên máy
         for (info in apps) {
             val pkg = info.packageName
             if (pkg == packageName || presetMap.containsKey(pkg)) continue
             val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
                 (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
             if (!isSystem) {
-                val appLabel = runCatching { pm.getApplicationLabel(info).toString() }
-                    .getOrDefault(pkg)
+                val gamePreset = gamePresetMap[pkg]
+                val detectedGame = gamePreset != null ||
+                    info.category == ApplicationInfo.CATEGORY_GAME ||
+                    (info.flags and ApplicationInfo.FLAG_IS_GAME) != 0
+                val appLabel = gamePreset?.label
+                    ?: runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(pkg)
                 merged += InstalledAppItem(
                     packageName = pkg,
                     label = appLabel,
-                    category = "Ứng dụng đã cài khác",
-                    isPreset = false
+                    category = gamePreset?.genre ?: if (detectedGame) "Game đã cài" else "Ứng dụng đã cài khác",
+                    isPreset = false,
+                    isGame = detectedGame
                 )
             }
         }
@@ -1094,6 +1128,262 @@ private fun VietnamizeRomSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(if (busy) "Đang Việt hóa điện thoại..." else "Chạy Combo Việt Hóa Toàn Diện (4 trong 1)")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameTurboProSheet(
+    snapshot: SystemSnapshot?,
+    userApps: List<InstalledAppItem>,
+    tweakState: DeviceTweakState?,
+    onBack: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onLaunchGame: (String) -> Unit,
+    onDone: (String) -> Unit
+) {
+    val colors = TurboColors
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var selectedMode by rememberSaveable { mutableStateOf(GameProfileMode.COOL_SMOOTH.name) }
+    var blockNotifDnd by rememberSaveable { mutableStateOf(false) }
+    var showAllUserApps by rememberSaveable { mutableStateOf(false) }
+
+    val currentMode = runCatching { GameProfileMode.valueOf(selectedMode) }
+        .getOrDefault(GameProfileMode.COOL_SMOOTH)
+
+    val gameCandidates = remember(userApps, showAllUserApps) {
+        val installedGames = userApps.filter { it.isGame }
+        when {
+            showAllUserApps && userApps.isNotEmpty() -> userApps.sortedByDescending { it.isGame }
+            installedGames.isNotEmpty() -> installedGames
+            else -> GameAppsList.presets.map {
+                InstalledAppItem(it.packageName, it.label, it.genre, isPreset = false, isGame = true)
+            }
+        }
+    }
+
+    val selected = remember(gameCandidates) {
+        mutableStateMapOf<String, Boolean>().apply {
+            gameCandidates.forEach { g -> put(g.packageName, g.isGame) }
+        }
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "gameBg")
+    val shift by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(9000), RepeatMode.Reverse),
+        label = "gameShift"
+    )
+
+    LiquidBackground(shift = shift) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "🎮 Game Turbo Pro",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.text
+                    )
+                    val bat = snapshot?.batteryTempC?.let { "${it}°C" } ?: "--"
+                    val soc = snapshot?.maxThermalZoneTempC?.let { "${it}°C" } ?: "--"
+                    val ram = snapshot?.let { "${it.availableRamMb}MB trống" } ?: "--"
+                    Text(
+                        "Pin: $bat • SoC: $soc • RAM: $ram",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.accent
+                    )
+                }
+                TextButton(onClick = onBack, enabled = !busy) { Text("Đóng") }
+            }
+
+            // Chọn 1 trong 3 chế độ chơi game
+            GameProfileMode.entries.forEach { mode ->
+                val isSel = mode == currentMode
+                GlassCard(borderColor = if (isSel) colors.accent else colors.glassBorder) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = isSel,
+                            enabled = !busy,
+                            onClick = { selectedMode = mode.name }
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(mode.titleVi, fontWeight = FontWeight.Bold, color = colors.text)
+                            Text(mode.subtitleVi, style = MaterialTheme.typography.bodySmall, color = colors.subtext)
+                        }
+                    }
+                }
+            }
+
+            // Tùy chọn phụ: Chống làm phiền + Hạ nhiệt nhanh + Lọc mọi app
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = blockNotifDnd,
+                    onClick = { blockNotifDnd = !blockNotifDnd },
+                    label = { Text("Chặn TB khi chơi") }
+                )
+                FilterChip(
+                    selected = showAllUserApps,
+                    onClick = { showAllUserApps = !showAllUserApps },
+                    label = { Text(if (showAllUserApps) "Mọi App" else "Chỉ Game") }
+                )
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = {
+                        if (!ShizukuHelper.hasPermission()) {
+                            onRequestPermission()
+                            return@OutlinedButton
+                        }
+                        scope.launch {
+                            busy = true
+                            val r = withContext(Dispatchers.IO) { TurboCommands.coolDownDeviceNow() }
+                            busy = false
+                            onDone(r.getOrElse { "Lỗi hạ nhiệt: ${it.message}" })
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("❄️ Hạ nhiệt")
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(gameCandidates, key = { it.packageName }) { game ->
+                    val isInstalled = tweakState?.installedUserAndSystemPackages?.contains(game.packageName) != false
+                    GlassCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = selected[game.packageName] == true,
+                                enabled = !busy,
+                                onCheckedChange = { selected[game.packageName] = it }
+                            )
+                            Column(Modifier.weight(1f).padding(end = 6.dp)) {
+                                Text(game.label, fontWeight = FontWeight.SemiBold, color = colors.text)
+                                Text(
+                                    "${game.category} • ${game.packageName}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.subtext
+                                )
+                            }
+                            if (isInstalled) {
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        if (!ShizukuHelper.hasPermission()) {
+                                            onRequestPermission()
+                                            return@OutlinedButton
+                                        }
+                                        scope.launch {
+                                            busy = true
+                                            val r = withContext(Dispatchers.IO) {
+                                                TurboCommands.applyGameTurboProfile(
+                                                    packages = listOf(game.packageName),
+                                                    mode = currentMode,
+                                                    enableDnd = blockNotifDnd
+                                                )
+                                            }
+                                            busy = false
+                                            r.fold(
+                                                onSuccess = {
+                                                    onDone("Đã tối ưu ${game.label} (${currentMode.titleVi})")
+                                                    onLaunchGame(game.packageName)
+                                                },
+                                                onFailure = { err -> onDone("Lỗi: ${err.message}") }
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Text("Vào Game")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val chosen = gameCandidates.filter { selected[it.packageName] == true }.map { it.packageName }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        if (!ShizukuHelper.hasPermission()) {
+                            onRequestPermission()
+                            return@Button
+                        }
+                        if (chosen.isEmpty()) {
+                            onDone("Chưa chọn tựa game nào")
+                            return@Button
+                        }
+                        scope.launch {
+                            busy = true
+                            val r = withContext(Dispatchers.IO) {
+                                TurboCommands.applyGameTurboProfile(chosen, currentMode, blockNotifDnd)
+                            }
+                            busy = false
+                            r.fold(
+                                onSuccess = { onDone(it) },
+                                onFailure = { err -> onDone("Lỗi Game Turbo: ${err.message}") }
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1.3f)
+                ) {
+                    Text(if (busy) "Đang tăng tốc..." else "Áp dụng (${chosen.size} game)")
+                }
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = {
+                        if (!ShizukuHelper.hasPermission()) {
+                            onRequestPermission()
+                            return@OutlinedButton
+                        }
+                        scope.launch {
+                            busy = true
+                            val r = withContext(Dispatchers.IO) {
+                                TurboCommands.resetGameTurboProfiles(gameCandidates.map { it.packageName })
+                            }
+                            busy = false
+                            onDone(r.getOrElse { "Lỗi khôi phục: ${it.message}" })
+                        }
+                    },
+                    modifier = Modifier.weight(0.7f)
+                ) {
+                    Text("Mặc định")
+                }
             }
         }
     }

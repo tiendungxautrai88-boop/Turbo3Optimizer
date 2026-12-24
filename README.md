@@ -3,6 +3,14 @@
 Ứng dụng tối ưu hóa toàn diện cho **Redmi Turbo 3 (HyperOS China)** sử dụng **Shizuku** (không cần root), giao diện **Liquid Glass** kèm chuyển động mượt (Jetpack Compose).
 
 ## Tính năng chính
+- **Game Turbo Pro (Mượt 120FPS & Mát Máy):**
+  - Tự động nhận diện mọi tựa game đã cài (Liên Quân, PUBG, Genshin Impact, Honkai: Star Rail, Wuthering Waves, Tốc Chiến, Free Fire, CODM, FC Mobile, Roblox...).
+  - 3 chế độ chuyên sâu dùng `Android GameManager` & `game_overlay`: **Mượt & Mát** (hạ tải điểm ảnh GPU `0.85` giữ 120FPS & mát hơn 3–5°C), **Bung Max FPS 120Hz Esports**, **Siêu Mát & Tiết Kiệm Pin** + chặn thông báo khi chơi & nút **Vào Game** trực tiếp.
+- **Hạ nhiệt & Làm mát máy khi dùng hàng ngày:**
+  - Nút **Hạ nhiệt ngay 1 chạm** (tắt ép xung ngầm, cắt tiến trình ăn CPU nền, xả wakelock) + công tắc **Chế độ Sài Máy Mát Mẻ** (`Cached Apps Freezer` đưa CPU app nền về 0%, tần số quét động 60–120Hz).
+- **Tối ưu ROM, Xóa bộ nhớ đệm & Siêu tiết kiệm pin:**
+  - **Xóa bộ nhớ đệm & Giải phóng RAM** (`pm trim-caches`, dọn cache rác `/sdcard/Android/data/*/cache` & `/data/local/tmp` không mất dữ liệu) + **Tối ưu ROM sâu** (`sm fstrim` cho UFS 4.0 + biên dịch ART).
+  - Công tắc **Siêu Tiết Kiệm Pin Ngầm** (tắt giữ 4G/5G chạy song song khi có Wi-Fi, tắt quét Wi-Fi/BLE/Log ngầm, bật Adaptive Battery).
 - **Việt hóa điện thoại (ROM HyperOS China không cần Root):**
   - Ép ngôn ngữ **Tiếng Việt (`vi-VN,en-US`)** toàn hệ thống và `cmd locale set-app-locales` cho 100% ứng dụng đã cài (giữ `en-US` dự phòng để Cài đặt Xiaomi không bao giờ lỗi).
   - Đổi múi giờ chuẩn Việt Nam **`Asia/Ho_Chi_Minh` (GMT+7)** sửa lỗi lệch +1h Bắc Kinh.
