@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.turbo3.optimizer.InstalledAppItem
 import com.turbo3.optimizer.core.ResetManager
 import com.turbo3.optimizer.core.ShizukuHelper
 import com.turbo3.optimizer.core.TurboCommands
@@ -43,11 +44,13 @@ fun DashboardScreen(
     snapshot: SystemSnapshot?,
     tweakState: DeviceTweakState?,
     installedLocalPackages: Set<String>,
+    installedGames: List<InstalledAppItem>,
     currentTheme: AppThemeStyle,
     onSelectTheme: (AppThemeStyle) -> Unit,
     onRequestPermission: () -> Unit,
     onRefreshState: () -> Unit,
     onStatusMessage: (String) -> Unit,
+    onOpenDevOptions: () -> Unit,
     onOpenGameTurbo: () -> Unit,
     onOpenVietnamize: () -> Unit,
     onOpenNotifications: () -> Unit,
@@ -283,6 +286,36 @@ fun DashboardScreen(
                 }
             }
 
+            // Cảnh báo bật Gỡ lỗi USB (Cài đặt bảo mật) trên Xiaomi để không bị chặn lệnh hệ thống
+            if (shizukuGranted && tweakState != null && !tweakState.isUsbSecurityEnabled) {
+                item {
+                    GlassCard(borderColor = colors.warm.copy(alpha = 0.8f)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "⚠️ Cần bật: Gỡ lỗi USB (Cài đặt bảo mật)",
+                                fontWeight = FontWeight.Bold,
+                                color = colors.warm
+                            )
+                            Text(
+                                text = "HyperOS chặn đổi độ phân giải, tắt Joyose/App rác & cấp quyền nền khi công tắc 'USB debugging (Security settings)' đang tắt.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.text
+                            )
+                            OutlinedButton(
+                                onClick = onOpenDevOptions,
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Mở Tùy chọn nhà phát triển để bật ngay")
+                            }
+                        }
+                    }
+                }
+            }
+
             // Khối Việt hóa ROM HyperOS China (Ngôn ngữ vi-VN, Múi giờ VN, Google/Gboard, Dọn chữ Trung)
             item {
                 val isViActive = tweakState?.isVietnameseLocaleActive == true
@@ -421,7 +454,17 @@ fun DashboardScreen(
             item {
                 val knownPkgs = tweakState?.installedUserAndSystemPackages?.takeIf { it.isNotEmpty() }
                     ?: installedLocalPackages
-                val detectedGames = GameAppsList.presets.filter { knownPkgs.contains(it.packageName) }
+                val presetMatches = GameAppsList.presets.filter { knownPkgs.contains(it.packageName) }
+                val activeGameLabels = if (installedGames.isNotEmpty()) {
+                    installedGames.map { it.label }
+                } else {
+                    presetMatches.map { it.label }
+                }
+                val activeGamePkgs = if (installedGames.isNotEmpty()) {
+                    installedGames.map { it.packageName }
+                } else {
+                    presetMatches.map { it.packageName }
+                }
 
                 GlassCard(borderColor = colors.accent.copy(alpha = 0.65f)) {
                     Column(
@@ -434,8 +477,8 @@ fun DashboardScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = colors.text
                             )
-                            val gameSub = if (detectedGames.isNotEmpty()) {
-                                "Đã nhận diện ${detectedGames.size} game (${detectedGames.take(3).joinToString { it.label }}...) • Tối ưu Render GPU, RAM & Nhiệt độ"
+                            val gameSub = if (activeGameLabels.isNotEmpty()) {
+                                "Đã nhận diện ${activeGameLabels.size} game (${activeGameLabels.take(3).joinToString()}) • Tối ưu Render GPU, RAM & Nhiệt độ"
                             } else {
                                 "3 chế độ: Mượt & Mát (-3~5°C) • Bung Max FPS 120Hz • Siêu Mát Tiết Kiệm Pin"
                             }
@@ -448,17 +491,16 @@ fun DashboardScreen(
                         ) {
                             Button(
                                 onClick = {
-                                    val targets = if (detectedGames.isNotEmpty()) {
-                                        detectedGames.map { it.packageName }
+                                    if (activeGamePkgs.isEmpty()) {
+                                        onOpenGameTurbo()
                                     } else {
-                                        GameAppsList.presets.take(6).map { it.packageName }
-                                    }
-                                    runAction("Game Turbo Mượt & Mát") {
-                                        TurboCommands.applyGameTurboProfile(
-                                            packages = targets,
-                                            mode = GameProfileMode.COOL_SMOOTH,
-                                            enableDnd = false
-                                        )
+                                        runAction("Game Turbo Mượt & Mát") {
+                                            TurboCommands.applyGameTurboProfile(
+                                                packages = activeGamePkgs,
+                                                mode = GameProfileMode.COOL_SMOOTH,
+                                                enableDnd = false
+                                            )
+                                        }
                                     }
                                 },
                                 enabled = !busy,

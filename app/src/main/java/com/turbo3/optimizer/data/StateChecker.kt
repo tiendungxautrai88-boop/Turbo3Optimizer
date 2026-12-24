@@ -37,19 +37,32 @@ data class DeviceTweakState(
 object StateChecker {
 
     fun checkState(targetFhdSize: String = "1080x2400"): Result<DeviceTweakState> {
-        // Gộp đọc nhiều thông số trong ít lần gọi shell hơn để giao diện phản hồi nhanh và mượt
-        val installedRes = ShizukuHelper.runShellCommand("pm list packages --user 0")
-        val disabledRes = ShizukuHelper.runShellCommand("pm list packages --user 0 -d")
-        val wmSizeResult = ShizukuHelper.runShellCommand("wm size")
+        val installedRes = ShizukuHelper.runShellCommand("pm list packages --user 0", checkPmErrors = false)
+        if (installedRes.isFailure) {
+            return Result.failure(installedRes.exceptionOrNull()!!)
+        }
+        val disabledRes = ShizukuHelper.runShellCommand("pm list packages --user 0 -d", checkPmErrors = false)
+        val installedSet = parsePackageLines(installedRes.getOrDefault(""))
+        val disabledSet = parsePackageLines(disabledRes.getOrDefault(""))
+
+        // Chỉ kiểm tra đóng băng cho các gói thực sự đang có trên máy và chưa nằm trong disabledSet -> nhanh hơn ~10 lần
         val bloatCheckPkgs = BloatwareList.items
-            .filter { it.safetyLevel != SafetyLevel.DO_NOT_TOUCH }
+            .filter {
+                it.safetyLevel != SafetyLevel.DO_NOT_TOUCH &&
+                    installedSet.contains(it.packageName) &&
+                    !disabledSet.contains(it.packageName)
+            }
             .joinToString(" ") { it.packageName }
+
         val propsResult = ShizukuHelper.runShellCommand(
             """
+            echo "WM_SIZE=$(wm size 2>/dev/null | tr '\n' '|')"
             echo "MIN=$(settings get system min_refresh_rate)"
+            echo "PEAK=$(settings get system peak_refresh_rate)"
             echo "USER=$(settings get system user_refresh_rate)"
             echo "ANIM=$(settings get global animator_duration_scale)"
             echo "EXTM=$(getprop persist.miui.extm.enable)"
+            echo "RAM_EXP=$(settings get global ram_expand_size)"
             echo "LOC=$(settings get system system_locales)"
             echo "PLOC=$(getprop persist.sys.locale)"
             echo "TZ=$(getprop persist.sys.timezone)"
@@ -65,25 +78,15 @@ object StateChecker {
             for p in $bloatCheckPkgs; do
                 ops=$(cmd appops get "${'$'}p" RUN_ANY_IN_BACKGROUND 2>/dev/null)
                 bkt=$(am get-standby-bucket --user 0 "${'$'}p" 2>/dev/null)
-                susp=$(dumpsys package "${'$'}p" 2>/dev/null | grep -i 'suspended=true' | head -n 1)
-                if [ -n "${'$'}susp" ] || echo "${'$'}ops" | grep -qiE 'ignore|deny' || [ "${'$'}bkt" = "45" ] || [ "${'$'}bkt" = "50" ]; then
+                if echo "${'$'}ops" | grep -qiE 'ignore|deny' || [ "${'$'}bkt" = "45" ] || [ "${'$'}bkt" = "50" ]; then
                     echo "FROZEN_PKG=${'$'}p"
                 fi
             done
-            """.trimIndent()
+            echo "SYNC_DONE=1"
+            """.trimIndent(),
+            checkPmErrors = false
         )
-        val whitelistRes = ShizukuHelper.runShellCommand("dumpsys deviceidle whitelist")
-
-        val firstError = listOf(installedRes, disabledRes, wmSizeResult, propsResult)
-            .firstOrNull { it.isFailure }
-            ?.exceptionOrNull()
-
-        if (firstError != null) {
-            return Result.failure(firstError)
-        }
-
-        val installedSet = parsePackageLines(installedRes.getOrDefault(""))
-        val disabledSet = parsePackageLines(disabledRes.getOrDefault(""))
+        val whitelistRes = ShizukuHelper.runShellCommand("dumpsys deviceidle whitelist", checkPmErrors = false)
 
         val propsOut = propsResult.getOrDefault("")
         val frozenSet = propsOut.lineSequence()
@@ -119,14 +122,15 @@ object StateChecker {
             else -> "Đang hoạt động"
         }
 
-        val wmSizeOut = wmSizeResult.getOrDefault("")
+        val wmSizeOut = kv["WM_SIZE"].orEmpty().replace('|', '\n').trim()
         val activeSize = parseOverrideOrPhysicalSize(wmSizeOut)
         val isFhdPlusActive = activeSize == targetFhdSize
 
         val minRate = kv["MIN"]?.toFloatOrNull()
         val userRate = kv["USER"]?.toFloatOrNull()
         val animScale = kv["ANIM"]?.toFloatOrNull()
-        val extmProp = kv["EXTM"].orEmpty()
+        val extmProp = kv["EXTM"].orEmpty().trim()
+        val ramExp = kv["RAM_EXP"].orEmpty().trim()
         val rawLoc = kv["LOC"].orEmpty().takeIf { it != "null" && it.isNotBlank() }
             ?: kv["PLOC"].orEmpty()
         val rawTz = kv["TZ"].orEmpty()
@@ -134,7 +138,7 @@ object StateChecker {
         val isForce120HzActive = (minRate != null && minRate >= 119f) &&
             (userRate == null || userRate >= 119f)
         val isFastAnimationActive = animScale != null && animScale <= 0.6f
-        val isVirtualRamDisabled = extmProp == "0"
+        val isVirtualRamDisabled = extmProp == "0" || ramExp == "0"
         val isVietnameseLocaleActive = rawLoc.contains("vi", ignoreCase = true)
         val isVietnamTimezoneActive = rawTz.equals("Asia/Ho_Chi_Minh", ignoreCase = true) ||
             rawTz.equals("Asia/Saigon", ignoreCase = true)
@@ -184,14 +188,14 @@ object StateChecker {
             return Result.failure(IllegalArgumentException("Tên package không hợp lệ: $pkg"))
         }
 
-        val disabledResult = ShizukuHelper.runShellCommand("pm list packages --user 0 -d $pkg")
+        val disabledResult = ShizukuHelper.runShellCommand("pm list packages --user 0 -d $pkg", checkPmErrors = false)
         if (disabledResult.isFailure) return Result.failure(disabledResult.exceptionOrNull()!!)
 
         if (hasExactPackage(disabledResult.getOrDefault(""), pkg)) {
             return Result.success(PackageState.DISABLED)
         }
 
-        val installedResult = ShizukuHelper.runShellCommand("pm list packages --user 0 $pkg")
+        val installedResult = ShizukuHelper.runShellCommand("pm list packages --user 0 $pkg", checkPmErrors = false)
         if (installedResult.isFailure) return Result.failure(installedResult.exceptionOrNull()!!)
 
         if (!hasExactPackage(installedResult.getOrDefault(""), pkg)) {
@@ -201,7 +205,8 @@ object StateChecker {
         val opsOut = ShizukuHelper.runShellCommand(
             "cmd appops get $pkg RUN_ANY_IN_BACKGROUND 2>/dev/null; " +
                 "am get-standby-bucket --user 0 $pkg 2>/dev/null; " +
-                "dumpsys package $pkg 2>/dev/null | grep -i 'suspended=' | head -n 1"
+                "dumpsys package $pkg 2>/dev/null | grep -i 'suspended=' | head -n 1",
+            checkPmErrors = false
         ).getOrDefault("")
         val isFrozen = opsOut.contains("ignore", ignoreCase = true) ||
             opsOut.contains("deny", ignoreCase = true) ||

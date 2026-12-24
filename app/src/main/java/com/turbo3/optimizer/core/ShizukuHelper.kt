@@ -2,6 +2,7 @@ package com.turbo3.optimizer.core
 
 import android.content.pm.PackageManager
 import rikka.shizuku.Shizuku
+import java.io.InputStream
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -41,13 +42,66 @@ object ShizukuHelper {
         }
     }
 
-    fun runShellCommand(command: String, timeoutSeconds: Long = 35L): Result<String> {
+    private fun startRemoteShell(script: String): Process {
+        return try {
+            newProcessMethod.invoke(
+                null,
+                arrayOf("sh", "-c", script),
+                null,
+                null
+            ) as Process
+        } catch (e: InvocationTargetException) {
+            throw (e.targetException ?: e)
+        }
+    }
+
+    /**
+     * Ghi trực tiếp luồng dữ liệu (VD: tệp APK) vào /data/local/tmp qua stdin của Shizuku
+     * để tránh hoàn toàn lỗi phân quyền Scoped Storage / FUSE trên Android 14/15.
+     */
+    fun streamToRemoteFile(input: InputStream, remotePath: String, timeoutSeconds: Long = 60L): Result<Unit> {
         if (!hasPermission()) {
             return Result.failure(IllegalStateException("Chưa cấp quyền Shizuku"))
         }
         return try {
-            // Gộp stderr vào stdout và in mã thoát trực tiếp từ shell để không bao giờ phụ thuộc
-            // ShizukuRemoteProcess.exitValue() / waitFor(timeout) (nguồn gây lỗi "process hasn't exited").
+            val process = startRemoteShell("cat > \"$remotePath\" && chmod 644 \"$remotePath\" && echo STREAM_OK")
+            val writeFuture = ioExecutor.submit(Callable {
+                process.outputStream.use { out -> input.copyTo(out) }
+            })
+            val outFuture = ioExecutor.submit(Callable {
+                process.inputStream.bufferedReader().use { it.readText() }
+            })
+            ioExecutor.submit {
+                runCatching { process.errorStream.bufferedReader().use { it.readText() } }
+            }
+
+            writeFuture.get(timeoutSeconds, TimeUnit.SECONDS)
+            val out = outFuture.get(15, TimeUnit.SECONDS)
+
+            ioExecutor.submit {
+                runCatching { process.waitFor() }
+                runCatching { process.destroy() }
+            }
+
+            if (out.contains("STREAM_OK")) {
+                Result.success(Unit)
+            } else {
+                Result.failure(RuntimeException("Không thể ghi tệp tạm vào $remotePath"))
+            }
+        } catch (e: Throwable) {
+            Result.failure(RuntimeException(e.message ?: e.javaClass.simpleName, e))
+        }
+    }
+
+    fun runShellCommand(
+        command: String,
+        timeoutSeconds: Long = 35L,
+        checkPmErrors: Boolean = true
+    ): Result<String> {
+        if (!hasPermission()) {
+            return Result.failure(IllegalStateException("Chưa cấp quyền Shizuku"))
+        }
+        return try {
             val wrappedCommand = buildString {
                 append("(\n")
                 append(command)
@@ -58,16 +112,9 @@ object ShizukuHelper {
                 append("%d\\n' \"\$__t3_ec\"")
             }
 
-            val process = try {
-                newProcessMethod.invoke(
-                    null,
-                    arrayOf("sh", "-c", wrappedCommand),
-                    null,
-                    null
-                ) as Process
-            } catch (e: InvocationTargetException) {
-                throw (e.targetException ?: e)
-            }
+            val process = startRemoteShell(wrappedCommand)
+            // Đóng stdin ngay để không có lệnh con nào chờ đọc bàn phím
+            runCatching { process.outputStream.close() }
 
             val outFuture = ioExecutor.submit(Callable {
                 process.inputStream.bufferedReader().use { it.readText() }
@@ -84,7 +131,6 @@ object ShizukuHelper {
                 return Result.failure(RuntimeException("Lệnh chạy quá thời gian (${timeoutSeconds}s)"))
             }
 
-            // Thu dọn tiến trình từ xa trong nền, bọc runCatching tuyệt đối
             ioExecutor.submit {
                 runCatching { process.waitFor() }
                 runCatching { process.destroy() }
@@ -103,7 +149,7 @@ object ShizukuHelper {
                 rawOutput.trim()
             }
 
-            val hasPmFailure = cleanOutput.lineSequence().any { line ->
+            val hasPmFailure = checkPmErrors && cleanOutput.lineSequence().any { line ->
                 val t = line.trim()
                 t.startsWith("Failure [", ignoreCase = true) ||
                     t.startsWith("SecurityException:", ignoreCase = true) ||
@@ -114,8 +160,17 @@ object ShizukuHelper {
             if (code == 0 && !hasPmFailure) {
                 Result.success(cleanOutput)
             } else {
-                val msg = cleanOutput.ifBlank { "Exit code $code" }
-                Result.failure(RuntimeException(msg))
+                val rawMsg = cleanOutput.ifBlank { "Exit code $code" }
+                val friendlyMsg = if (
+                    rawMsg.contains("SecurityException", ignoreCase = true) ||
+                    rawMsg.contains("DELETE_FAILED_INTERNAL_ERROR", ignoreCase = true) ||
+                    rawMsg.contains("Permission denial", ignoreCase = true)
+                ) {
+                    "Xiaomi chặn quyền bảo mật — Hãy bật 'Gỡ lỗi USB (Cài đặt bảo mật)' trong Tùy chọn nhà phát triển!"
+                } else {
+                    rawMsg.lineSequence().firstOrNull { it.isNotBlank() } ?: rawMsg
+                }
+                Result.failure(RuntimeException(friendlyMsg))
             }
         } catch (e: Throwable) {
             Result.failure(RuntimeException(e.message ?: e.javaClass.simpleName, e))

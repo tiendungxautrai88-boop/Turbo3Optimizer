@@ -188,6 +188,7 @@ class MainActivity : ComponentActivity() {
                                 snapshot = snapshot,
                                 tweakState = state,
                                 installedLocalPackages = localPackages,
+                                installedGames = userApps.filter { it.isGame },
                                 currentTheme = currentTheme,
                                 onSelectTheme = { style ->
                                     themeName = style.name
@@ -196,6 +197,7 @@ class MainActivity : ComponentActivity() {
                                 onRequestPermission = ::promptShizukuOrToast,
                                 onRefreshState = { refreshAll() },
                                 onStatusMessage = ::showToast,
+                                onOpenDevOptions = { openSystemAction(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS) },
                                 onOpenGameTurbo = { screenName = ActiveScreen.GAME_TURBO.name },
                                 onOpenVietnamize = { screenName = ActiveScreen.VIETNAMIZE.name },
                                 onOpenNotifications = { screenName = ActiveScreen.NOTIFICATIONS.name },

@@ -78,7 +78,8 @@ object SystemMonitor {
         if (directTemps.isNotEmpty()) return directTemps.maxOrNull()
 
         val shellOut = ShizukuHelper.runShellCommand(
-            "cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null"
+            "cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null",
+            checkPmErrors = false
         ).getOrNull().orEmpty()
 
         return shellOut.lineSequence()

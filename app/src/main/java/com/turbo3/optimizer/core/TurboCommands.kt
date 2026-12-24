@@ -6,7 +6,6 @@ import android.os.Build
 import com.turbo3.optimizer.data.GameProfileMode
 import com.turbo3.optimizer.data.PackageState
 import com.turbo3.optimizer.data.StateChecker
-import java.io.File
 
 object TurboCommands {
     fun isRedmiTurbo3(): Boolean = Build.DEVICE.equals("peridot", ignoreCase = true)
@@ -131,17 +130,20 @@ object TurboCommands {
     fun force120Hz(enable: Boolean): Result<String> {
         val cmd = if (enable) {
             """
-            settings put system min_refresh_rate 120.0;
-            settings put system peak_refresh_rate 120.0;
-            settings put system user_refresh_rate 120;
-            settings put secure miui_refresh_rate 120
+            settings put system min_refresh_rate 120.0
+            settings put system peak_refresh_rate 120.0
+            settings put system user_refresh_rate 120.0
+            settings put secure user_refresh_rate 120 >/dev/null 2>&1
+            settings put secure miui_refresh_rate 120 >/dev/null 2>&1
+            echo "Đã khóa tần số quét 120Hz"
             """.trimIndent()
         } else {
             """
-            settings delete system min_refresh_rate;
-            settings delete system peak_refresh_rate;
-            settings put system user_refresh_rate 120;
-            settings put secure miui_refresh_rate 120
+            settings delete system min_refresh_rate >/dev/null 2>&1
+            settings delete system peak_refresh_rate >/dev/null 2>&1
+            settings put system user_refresh_rate 120.0 >/dev/null 2>&1
+            settings put secure miui_refresh_rate 120 >/dev/null 2>&1
+            echo "Đã trả tần số quét về tự động HyperOS"
             """.trimIndent()
         }
         return ShizukuHelper.runShellCommand(cmd)
@@ -152,14 +154,26 @@ object TurboCommands {
         val cmd = """
             settings put global window_animation_scale $scale &&
             settings put global transition_animation_scale $scale &&
-            settings put global animator_duration_scale $scale
+            settings put global animator_duration_scale $scale &&
+            echo "Đã đặt tốc độ chuyển cảnh ${scale}x"
         """.trimIndent()
         return ShizukuHelper.runShellCommand(cmd)
     }
 
     fun setVirtualRamDisabled(disable: Boolean): Result<String> {
-        val v = if (disable) "0" else "1"
-        val cmd = "setprop persist.miui.extm.enable $v; settings put global ram_expand_size_list 0"
+        val propVal = if (disable) "0" else "1"
+        val sizeVal = if (disable) "0" else "4096"
+        val cmd = """
+            setprop persist.miui.extm.enable $propVal >/dev/null 2>&1
+            settings put global ram_expand_size $sizeVal >/dev/null 2>&1
+            settings put system ram_expand_size $sizeVal >/dev/null 2>&1
+            actual=$(settings get global ram_expand_size 2>/dev/null)
+            if [ "${'$'}actual" = "$sizeVal" ] || [ "$(getprop persist.miui.extm.enable)" = "$propVal" ]; then
+                echo "${if (disable) "Đã tắt RAM ảo (khởi động lại máy để giải phóng hẳn UFS)" else "Đã bật lại RAM ảo"}"
+            else
+                exit 1
+            fi
+        """.trimIndent()
         return ShizukuHelper.runShellCommand(cmd)
     }
 
@@ -193,17 +207,28 @@ object TurboCommands {
         if (valid.isEmpty()) return Result.success(0)
 
         var fixedCount = 0
-        val errors = mutableListOf<String>()
-        for (pkg in valid) {
-            whitelistNotificationApp(pkg).fold(
-                onSuccess = { fixedCount++ },
-                onFailure = { errors += pkg }
-            )
+        valid.chunked(15).forEach { chunk ->
+            val batchScript = chunk.joinToString("\n") { pkg ->
+                """
+                (dumpsys deviceidle whitelist +$pkg >/dev/null 2>&1 || cmd deviceidle whitelist +$pkg >/dev/null 2>&1)
+                cmd appops set $pkg RUN_IN_BACKGROUND allow >/dev/null 2>&1
+                cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+                cmd appops set $pkg WAKE_LOCK allow >/dev/null 2>&1
+                cmd appops set $pkg START_FOREGROUND allow >/dev/null 2>&1
+                cmd appops set $pkg POST_NOTIFICATION allow >/dev/null 2>&1
+                (cmd appops set $pkg AUTO_START allow >/dev/null 2>&1 || cmd appops set $pkg 10008 allow >/dev/null 2>&1)
+                (am set-standby-bucket --user 0 $pkg active >/dev/null 2>&1 || cmd usagestats set-standby-bucket $pkg active >/dev/null 2>&1)
+                echo "FIXED_OK:$pkg"
+                """.trimIndent()
+            }
+            val res = ShizukuHelper.runShellCommand(batchScript, timeoutSeconds = 45L, checkPmErrors = false)
+            fixedCount += res.getOrDefault("").lineSequence().count { it.trim().startsWith("FIXED_OK:") }
         }
-        return if (fixedCount > 0 || errors.isEmpty()) {
+
+        return if (fixedCount > 0) {
             Result.success(fixedCount)
         } else {
-            Result.failure(RuntimeException("Lỗi khi fix: ${errors.joinToString()}"))
+            Result.failure(RuntimeException("Không thể mở khóa chạy nền (kiểm tra quyền Shizuku & Gỡ lỗi USB bảo mật)"))
         }
     }
 
@@ -321,12 +346,12 @@ object TurboCommands {
     }
 
     /**
-     * Đổi múi giờ chuẩn Việt Nam (UTC+7 Asia/Ho_Chi_Minh) & bật tự động đồng bộ giờ mạng (tránh lệch +1h Bắc Kinh).
+     * Đổi múi giờ chuẩn Việt Nam (UTC+7 Asia/Ho_Chi_Minh) trên Android 12–15 (tránh lệch +1h Bắc Kinh).
      */
     fun applyVietnamTimezone(): Result<String> {
         val cmd = """
-            service call alarm 3 s16 "Asia/Ho_Chi_Minh" >/dev/null 2>&1
             cmd time_zone_detector set_auto_detection_enabled false >/dev/null 2>&1
+            cmd alarm set-timezone Asia/Ho_Chi_Minh >/dev/null 2>&1
             setprop persist.sys.timezone "Asia/Ho_Chi_Minh" >/dev/null 2>&1
             settings put global auto_time 1 >/dev/null 2>&1
             echo "Đã đặt múi giờ Việt Nam (GMT+7)"
@@ -375,22 +400,23 @@ object TurboCommands {
 
     /**
      * Cài đặt trực tiếp APK Việt hóa Hệ thống / Cài đặt (Settings) / Overlay / HyperTheme qua quyền Shizuku
-     * (vượt qua trình chặn cài đặt gói hệ thống & chữ ký của ROM nội địa Xiaomi) và tự kích hoạt RRO Overlay.
+     * bằng cách stream thẳng vào /data/local/tmp (không phụ thuộc Scoped Storage /sdcard trên Android 14/15).
      */
     fun installSystemVietnameseApk(context: Context, apkUri: Uri): Result<String> {
-        val extDir = context.externalCacheDir ?: return Result.failure(IllegalStateException("Không mở được bộ nhớ đệm"))
-        val stagedFile = File(extDir, "vh_system_patch.apk")
+        val remoteTmp = "/data/local/tmp/vh_system_patch.apk"
         return try {
-            context.contentResolver.openInputStream(apkUri)?.use { input ->
-                stagedFile.outputStream().use { output -> input.copyTo(output) }
+            val streamRes = context.contentResolver.openInputStream(apkUri)?.use { input ->
+                ShizukuHelper.streamToRemoteFile(input, remoteTmp)
             } ?: return Result.failure(IllegalArgumentException("Không đọc được tệp APK đã chọn"))
 
+            if (streamRes.isFailure) {
+                return Result.failure(streamRes.exceptionOrNull()!!)
+            }
+
             val cmd = """
-                cp "${stagedFile.absolutePath}" /data/local/tmp/vh_system_patch.apk &&
-                chmod 644 /data/local/tmp/vh_system_patch.apk &&
-                pm install -r -d --user 0 /data/local/tmp/vh_system_patch.apk
+                pm install -r -d --user 0 "$remoteTmp"
                 rc=${'$'}?
-                rm -f /data/local/tmp/vh_system_patch.apk
+                rm -f "$remoteTmp"
                 for ov in $(cmd overlay list --user 0 2>/dev/null | grep -iE 'viet|\.vi(\.|$)|_vi|hypervh' | sed 's/\[.*\] //g'); do
                     cmd overlay enable --user 0 "${'$'}ov" >/dev/null 2>&1
                 done
@@ -399,9 +425,8 @@ object TurboCommands {
             ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 90L)
                 .map { "Đã cài gói APK/Overlay Việt hóa hệ thống thành công" }
         } catch (e: Exception) {
+            ShizukuHelper.runShellCommand("rm -f \"$remoteTmp\"", checkPmErrors = false)
             Result.failure(e)
-        } finally {
-            runCatching { stagedFile.delete() }
         }
     }
 
@@ -434,17 +459,28 @@ object TurboCommands {
     }
 
     /**
-     * Xóa bộ nhớ đệm (Cache) toàn hệ thống & giải phóng RAM tức thì (không mất dữ liệu cá nhân).
+     * Xóa bộ nhớ đệm (Cache) toàn hệ thống & cache ngoài của từng app + giải phóng RAM tức thì, tính dung lượng giải phóng.
      */
     fun cleanSystemCacheAndRam(): Result<String> {
         val cmd = """
+            before_kb=$(df -k /data 2>/dev/null | tail -n 1 | tr -s ' ' | cut -d' ' -f4)
             pm trim-caches 999G >/dev/null 2>&1 || pm trim-caches 128G >/dev/null 2>&1
             rm -rf /data/local/tmp/* >/dev/null 2>&1
-            rm -rf /sdcard/Android/data/*/cache/* >/dev/null 2>&1
+            for p in $(pm list packages -3 --user 0 2>/dev/null | cut -d: -f2); do
+                if [ "${'$'}p" != "com.turbo3.optimizer" ] && [ "${'$'}p" != "moe.shizuku.privileged.api" ]; then
+                    rm -rf "/sdcard/Android/data/${'$'}p/cache/"* >/dev/null 2>&1
+                fi
+            done
             am kill-all >/dev/null 2>&1
-            echo "Đã dọn sạch bộ nhớ đệm & giải phóng RAM"
+            after_kb=$(df -k /data 2>/dev/null | tail -n 1 | tr -s ' ' | cut -d' ' -f4)
+            if [ -n "${'$'}before_kb" ] && [ -n "${'$'}after_kb" ] && [ "${'$'}after_kb" -gt "${'$'}before_kb" ] 2>/dev/null; then
+                freed_mb=$(( (after_kb - before_kb) / 1024 ))
+                echo "Đã xóa bộ nhớ đệm (giải phóng ~${'$'}{freed_mb} MB) & làm trống RAM"
+            else
+                echo "Đã dọn sạch bộ nhớ đệm & giải phóng RAM"
+            fi
         """.trimIndent()
-        return ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 45L)
+        return ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 60L, checkPmErrors = false)
     }
 
     /**
@@ -574,7 +610,7 @@ object TurboCommands {
 
         val targetFps = if (mode == GameProfileMode.SUPER_COOL_BATTERY) "60" else "120"
         val downscale = mode.defaultDownscale ?: "disable"
-        val dndCmd = if (enableDnd) "cmd notification set_dnd priority >/dev/null 2>&1" else "cmd notification set_dnd off >/dev/null 2>&1"
+        val dndCmd = if (enableDnd) "cmd notification set_dnd priority >/dev/null 2>&1" else ""
 
         val perGameCmds = validPkgs.joinToString("\n") { pkg ->
             val overlayCfg = if (downscale == "disable") {
