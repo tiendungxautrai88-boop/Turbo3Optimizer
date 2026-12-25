@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.turbo3.optimizer.InstalledAppItem
+import com.turbo3.optimizer.core.AutoCacheInterval
 import com.turbo3.optimizer.core.AutoRamCleaner
 import com.turbo3.optimizer.core.AutoRamThreshold
 import com.turbo3.optimizer.core.ResetManager
@@ -152,9 +153,9 @@ fun DashboardScreen(
                 Button(
                     onClick = {
                         showResetConfirm = false
-                        autoRamStatus = autoRamStatus.copy(enabled = false)
+                        AutoRamCleaner.disableAllAutoCleaners(context)
+                        autoRamStatus = AutoRamCleaner.getStatus(context)
                         runAction("Khôi phục mặc định") {
-                            AutoRamCleaner.setEnabled(context, false)
                             ResetManager.resetAll(restoreBloatware = false)
                         }
                     }
@@ -167,9 +168,9 @@ fun DashboardScreen(
                     TextButton(
                         onClick = {
                             showResetConfirm = false
-                            autoRamStatus = autoRamStatus.copy(enabled = false)
+                            AutoRamCleaner.disableAllAutoCleaners(context)
+                            autoRamStatus = AutoRamCleaner.getStatus(context)
                             runAction("Khôi phục toàn bộ + Bloatware") {
-                                AutoRamCleaner.setEnabled(context, false)
                                 ResetManager.resetAll(restoreBloatware = true)
                             }
                         }
@@ -201,7 +202,7 @@ fun DashboardScreen(
                 ) {
                     Column {
                         Text(
-                            text = "TỐI ƯU HÓA TURBO 3 • v2.6",
+                            text = "TỐI ƯU HÓA TURBO 3 • v2.7",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = colors.text
@@ -861,6 +862,84 @@ fun DashboardScreen(
                 }
             }
 
+            // Khối Tự động xóa bộ nhớ đệm (Cache) theo chu kỳ 6h / 12h / 24h
+            item {
+                GlassCard(
+                    borderColor = if (autoRamStatus.autoCacheEnabled) colors.accent.copy(alpha = 0.6f) else colors.glassBorder
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = "🧹 Tự động xóa bộ nhớ đệm (Auto Cache)",
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.text
+                                )
+                                Text(
+                                    text = "Lần dọn gần nhất: ${autoRamStatus.lastCacheCleanSummary} • Dọn cache tạm hệ thống & mạng xã hội, không mất dữ liệu",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.subtext
+                                )
+                            }
+                            Switch(
+                                checked = autoRamStatus.autoCacheEnabled,
+                                onCheckedChange = { checked ->
+                                    if (!ShizukuHelper.hasPermission()) {
+                                        onRequestPermission()
+                                        return@Switch
+                                    }
+                                    autoRamStatus = autoRamStatus.copy(autoCacheEnabled = checked)
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            AutoRamCleaner.setAutoCacheEnabled(context, checked)
+                                        }
+                                        autoRamStatus = AutoRamCleaner.getStatus(context)
+                                        res.fold(
+                                            onSuccess = {
+                                                onStatusMessage(it)
+                                                onRefreshState()
+                                            },
+                                            onFailure = { err ->
+                                                autoRamStatus = autoRamStatus.copy(autoCacheEnabled = !checked)
+                                                onStatusMessage("Tự động xóa cache lỗi: ${err.message}")
+                                            }
+                                        )
+                                    }
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AutoCacheInterval.entries.forEach { iv ->
+                                val isSel = autoRamStatus.cacheInterval == iv
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = {
+                                        AutoRamCleaner.setCacheInterval(context, iv)
+                                        autoRamStatus = autoRamStatus.copy(cacheInterval = iv)
+                                        onStatusMessage("Chu kỳ tự xóa bộ nhớ đệm: ${iv.labelVi}")
+                                    },
+                                    label = { Text(iv.labelVi) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 TweakSwitchCard(
                     title = "Siêu Tiết Kiệm Pin Ngầm (Deep Battery)",
@@ -916,14 +995,32 @@ fun DashboardScreen(
                 ) {
                     Button(
                         onClick = {
-                            runAction("Xóa bộ nhớ đệm") {
-                                TurboCommands.cleanSystemCacheAndRam()
+                            if (!ShizukuHelper.hasPermission()) {
+                                onRequestPermission()
+                                return@Button
+                            }
+                            scope.launch {
+                                busy = true
+                                val res = withContext(Dispatchers.IO) {
+                                    AutoRamCleaner.cleanCacheNow(context)
+                                }
+                                busy = false
+                                autoRamStatus = AutoRamCleaner.getStatus(context)
+                                res.fold(
+                                    onSuccess = {
+                                        onStatusMessage(it)
+                                        onRefreshState()
+                                    },
+                                    onFailure = { err ->
+                                        onStatusMessage("Xóa bộ nhớ đệm lỗi: ${err.message}")
+                                    }
+                                )
                             }
                         },
                         enabled = !busy,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Xóa bộ nhớ đệm")
+                        Text("Xóa bộ nhớ đệm ngay")
                     }
                     OutlinedButton(
                         onClick = {

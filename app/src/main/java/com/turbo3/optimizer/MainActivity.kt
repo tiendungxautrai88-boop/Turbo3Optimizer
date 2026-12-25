@@ -99,10 +99,8 @@ class MainActivity : ComponentActivity() {
         }
         syncShizukuFlags()
 
-        // Khởi động lại lịch canh ngưỡng RAM tự động nếu người dùng đã bật từ trước
-        if (AutoRamCleaner.getStatus(this).enabled) {
-            AutoRamCleaner.schedulePeriodicCheck(this)
-        }
+        // Khởi động lại lịch canh tự động dọn RAM / Bộ nhớ đệm nếu người dùng đã bật từ trước
+        AutoRamCleaner.syncAlarmSchedule(this)
 
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
@@ -401,14 +399,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val autoRam = AutoRamCleaner.getStatus(this)
-        if (autoRam.enabled && ShizukuHelper.hasPermission()) {
-            AutoRamCleaner.checkAndCleanIfNeeded(
-                context = applicationContext,
-                thresholdPercent = autoRam.threshold.percent,
-                forceClean = false
-            ) { freedMsg ->
-                if (freedMsg != null) {
+        val autoStatus = AutoRamCleaner.getStatus(this)
+        if ((autoStatus.enabled || autoStatus.autoCacheEnabled) && ShizukuHelper.hasPermission()) {
+            AutoRamCleaner.runScheduledTasksIfNeeded(applicationContext) { didClean ->
+                if (didClean) {
                     runOnUiThread {
                         lifecycleScope.launch {
                             snapshotState.value = withContext(Dispatchers.IO) {

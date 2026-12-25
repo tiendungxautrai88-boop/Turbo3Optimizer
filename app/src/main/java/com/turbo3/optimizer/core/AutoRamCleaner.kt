@@ -23,11 +23,25 @@ enum class AutoRamThreshold(val percent: Int, val labelVi: String) {
     }
 }
 
+enum class AutoCacheInterval(val hours: Int, val labelVi: String) {
+    EVERY_6H(6, "Mỗi 6 giờ"),
+    EVERY_12H(12, "Mỗi 12 giờ"),
+    EVERY_24H(24, "Mỗi ngày");
+
+    companion object {
+        fun fromHours(h: Int): AutoCacheInterval =
+            entries.firstOrNull { it.hours == h } ?: EVERY_12H
+    }
+}
+
 data class AutoRamStatus(
     val enabled: Boolean,
     val threshold: AutoRamThreshold,
     val lastFreedMb: Long,
-    val lastCleanTimeText: String
+    val lastCleanTimeText: String,
+    val autoCacheEnabled: Boolean,
+    val cacheInterval: AutoCacheInterval,
+    val lastCacheCleanSummary: String
 )
 
 object AutoRamCleaner {
@@ -41,11 +55,19 @@ object AutoRamCleaner {
         val pct = p.getInt("threshold_pct", AutoRamThreshold.BALANCED.percent)
         val lastFreed = p.getLong("last_freed_mb", 0L)
         val lastTime = p.getString("last_time", "Chưa dọn") ?: "Chưa dọn"
+
+        val cacheEnabled = p.getBoolean("auto_cache_enabled", false)
+        val cacheHours = p.getInt("auto_cache_hours", AutoCacheInterval.EVERY_12H.hours)
+        val cacheSummary = p.getString("last_cache_summary", "Chưa dọn") ?: "Chưa dọn"
+
         return AutoRamStatus(
             enabled = enabled,
             threshold = AutoRamThreshold.fromPercent(pct),
             lastFreedMb = lastFreed,
-            lastCleanTimeText = lastTime
+            lastCleanTimeText = lastTime,
+            autoCacheEnabled = cacheEnabled,
+            cacheInterval = AutoCacheInterval.fromHours(cacheHours),
+            lastCacheCleanSummary = cacheSummary
         )
     }
 
@@ -55,24 +77,61 @@ object AutoRamCleaner {
             .apply()
     }
 
+    fun setCacheInterval(context: Context, interval: AutoCacheInterval) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("auto_cache_hours", interval.hours)
+            .apply()
+    }
+
     fun setEnabled(context: Context, enable: Boolean): Result<String> {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("enabled", enable)
             .apply()
 
-        if (enable) {
+        syncAlarmSchedule(context)
+
+        val sysRes = TurboCommands.setSystemAutoRamTrim(enable)
+        if (enable && sysRes.isSuccess) {
+            runScheduledTasksIfNeeded(context)
+        }
+        return sysRes
+    }
+
+    fun setAutoCacheEnabled(context: Context, enable: Boolean): Result<String> {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("auto_cache_enabled", enable).apply()
+        syncAlarmSchedule(context)
+
+        return if (enable) {
+            val cleanRes = cleanCacheNow(context)
+            val interval = AutoCacheInterval.fromHours(
+                prefs.getInt("auto_cache_hours", AutoCacheInterval.EVERY_12H.hours)
+            )
+            if (cleanRes.isSuccess) {
+                Result.success("Đã bật Tự động xóa bộ nhớ đệm (${interval.labelVi}) • ${cleanRes.getOrDefault("")}")
+            } else {
+                cleanRes
+            }
+        } else {
+            Result.success("Đã tắt Tự động xóa bộ nhớ đệm")
+        }
+    }
+
+    fun disableAllAutoCleaners(context: Context) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("enabled", false)
+            .putBoolean("auto_cache_enabled", false)
+            .apply()
+        cancelPeriodicCheck(context)
+    }
+
+    fun syncAlarmSchedule(context: Context) {
+        val s = getStatus(context)
+        if (s.enabled || s.autoCacheEnabled) {
             schedulePeriodicCheck(context)
         } else {
             cancelPeriodicCheck(context)
         }
-
-        // Cấu hình luôn bộ thu hồi RAM tự động cấp hệ thống (ActivityManager) qua Shizuku
-        val sysRes = TurboCommands.setSystemAutoRamTrim(enable)
-        if (enable && sysRes.isSuccess) {
-            val status = getStatus(context)
-            checkAndCleanIfNeeded(context, status.threshold.percent, forceClean = false)
-        }
-        return sysRes
     }
 
     fun schedulePeriodicCheck(context: Context) {
@@ -114,10 +173,6 @@ object AutoRamCleaner {
         return Triple(availMb, totalMb, usedPct)
     }
 
-    /**
-     * Giải phóng RAM ngay lập tức một cách an toàn:
-     * Chỉ thu hồi cached processes & app rác nền của Xiaomi, tuyệt đối KHÔNG đóng Zalo/Messenger/Ngân hàng hay Game đang mở.
-     */
     fun freeRamNow(context: Context): Result<String> {
         if (!ShizukuHelper.hasPermission()) {
             return Result.failure(IllegalStateException("Chưa cấp quyền Shizuku"))
@@ -126,7 +181,6 @@ object AutoRamCleaner {
         val res = TurboCommands.reclaimRamSafely()
         if (res.isFailure) return res
 
-        // Chờ 350ms để kernel cập nhật lại bộ đếm MemAvailable sau khi thu hồi trang nhớ
         runCatching { Thread.sleep(350) }
         val (afterAvail, _, afterPct) = readRamUsage(context)
         val freedMb = (afterAvail - beforeAvail).coerceAtLeast(45L)
@@ -140,20 +194,57 @@ object AutoRamCleaner {
         return Result.success("Đã giải phóng +${freedMb} MB RAM (Còn trống ${afterAvail} MB • Đang dùng $afterPct%)")
     }
 
-    fun checkAndCleanIfNeeded(
+    fun cleanCacheNow(context: Context): Result<String> {
+        if (!ShizukuHelper.hasPermission()) {
+            return Result.failure(IllegalStateException("Chưa cấp quyền Shizuku"))
+        }
+        val res = TurboCommands.cleanSystemCacheAndRam()
+        if (res.isSuccess) {
+            val nowStr = SimpleDateFormat("HH:mm dd/MM", Locale.US).format(Date())
+            val detail = res.getOrDefault("").let { msg ->
+                if (msg.contains("giải phóng ~")) {
+                    val freedPart = msg.substringAfter("(").substringBefore(")")
+                    "$nowStr ($freedPart)"
+                } else {
+                    nowStr
+                }
+            }
+            context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putLong("last_cache_epoch", System.currentTimeMillis())
+                .putString("last_cache_summary", detail)
+                .apply()
+        }
+        return res
+    }
+
+    fun runScheduledTasksIfNeeded(
         context: Context,
-        thresholdPercent: Int,
-        forceClean: Boolean = false,
-        onFinished: ((String?) -> Unit)? = null
+        onFinished: ((Boolean) -> Unit)? = null
     ) {
         bgExecutor.execute {
-            val (_, _, usedPct) = readRamUsage(context)
-            if ((forceClean || usedPct >= thresholdPercent) && ShizukuHelper.hasPermission()) {
-                val msg = freeRamNow(context).getOrNull()
-                onFinished?.invoke(msg)
-            } else {
-                onFinished?.invoke(null)
+            var didWork = false
+            if (ShizukuHelper.hasPermission()) {
+                val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                val status = getStatus(context)
+
+                // 1. Tự động giải phóng RAM khi vượt ngưỡng
+                if (status.enabled) {
+                    val (_, _, usedPct) = readRamUsage(context)
+                    if (usedPct >= status.threshold.percent) {
+                        if (freeRamNow(context).isSuccess) didWork = true
+                    }
+                }
+
+                // 2. Tự động xóa bộ nhớ đệm khi đến chu kỳ (6h / 12h / 24h)
+                if (status.autoCacheEnabled) {
+                    val lastCacheMs = prefs.getLong("last_cache_epoch", 0L)
+                    val intervalMs = status.cacheInterval.hours * 3_600_000L
+                    if (System.currentTimeMillis() - lastCacheMs >= intervalMs) {
+                        if (cleanCacheNow(context).isSuccess) didWork = true
+                    }
+                }
             }
+            onFinished?.invoke(didWork)
         }
     }
 }
@@ -161,19 +252,15 @@ object AutoRamCleaner {
 class AutoRamReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val status = AutoRamCleaner.getStatus(context)
-        if (!status.enabled) return
+        if (!status.enabled && !status.autoCacheEnabled) return
 
         if (intent?.action == Intent.ACTION_BOOT_COMPLETED) {
-            AutoRamCleaner.schedulePeriodicCheck(context)
+            AutoRamCleaner.syncAlarmSchedule(context)
             return
         }
 
         val pending = goAsync()
-        AutoRamCleaner.checkAndCleanIfNeeded(
-            context = context.applicationContext,
-            thresholdPercent = status.threshold.percent,
-            forceClean = false
-        ) {
+        AutoRamCleaner.runScheduledTasksIfNeeded(context.applicationContext) {
             runCatching { pending.finish() }
         }
     }
