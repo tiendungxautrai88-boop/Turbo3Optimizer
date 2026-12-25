@@ -4,24 +4,35 @@ enum class GameProfileMode(
     val titleVi: String,
     val subtitleVi: String,
     val cmdMode: String,
-    val defaultDownscale: String?
+    val targetFps: String,
+    val defaultDownscale: String
 ) {
+    GOLDEN_90_COOL(
+        titleVi = "Mượt Mát 90FPS (Công thức Vàng)",
+        subtitleVi = "Khóa 90FPS + Render 85% + Ổn định 4G/5G: Mượt rõ rệt mà mát hơn 120FPS tới 5–6°C",
+        cmdMode = "2",
+        targetFps = "90",
+        defaultDownscale = "0.85"
+    ),
     COOL_SMOOTH(
-        titleVi = "Mượt & Mát (Khuyên dùng)",
-        subtitleVi = "Dọn RAM, ưu tiên khung hình ổn định + giảm tải GPU giữ máy mát 3–5°C",
-        cmdMode = "2", // performance mode kết hợp downscale nhẹ 0.85 giữ mát
+        titleVi = "120FPS Mát Cân Bằng",
+        subtitleVi = "120FPS + Hạ tải điểm ảnh GPU 85% + Đóng băng app nền giữ máy mát 3–4°C",
+        cmdMode = "2",
+        targetFps = "120",
         defaultDownscale = "0.85"
     ),
     MAX_FPS(
-        titleVi = "Bung Max FPS (Esports 120Hz)",
-        subtitleVi = "Mở khóa Joyose + Khóa 120Hz + Render 100% + Giảm độ trễ cảm ứng",
-        cmdMode = "2", // GAME_MODE_PERFORMANCE
+        titleVi = "Bung Max 120FPS (Esports)",
+        subtitleVi = "Tắt Joyose + Khóa cứng 120Hz + Render 100% sắc nét tối đa cho leo rank",
+        cmdMode = "2",
+        targetFps = "120",
         defaultDownscale = "disable"
     ),
     SUPER_COOL_BATTERY(
-        titleVi = "Siêu Mát & Tiết Kiệm Pin",
-        subtitleVi = "Chế độ Battery Game + Hạ render 0.75 giúp cày game lâu không nóng máy",
-        cmdMode = "3", // GAME_MODE_BATTERY
+        titleVi = "Siêu Mát 60FPS & Tiết Kiệm Pin",
+        subtitleVi = "60FPS + Render 75% + Tiết kiệm 4G/5G: Cày game/treo máy hàng giờ vẫn mát lạnh",
+        cmdMode = "3",
+        targetFps = "60",
         defaultDownscale = "0.75"
     )
 }

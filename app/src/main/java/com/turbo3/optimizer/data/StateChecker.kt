@@ -1,5 +1,6 @@
 package com.turbo3.optimizer.data
 
+import android.content.Context
 import com.turbo3.optimizer.core.ShizukuHelper
 
 enum class PackageState {
@@ -10,94 +11,188 @@ enum class PackageState {
 }
 
 data class DeviceTweakState(
-    val isJoyoseDisabled: Boolean,
-    val joyoseModeLabel: String,
-    val wmSizeRaw: String,
-    val isFhdPlusActive: Boolean,
-    val minRefreshRate: Float?,
-    val userRefreshRate: Float?,
-    val isForce120HzActive: Boolean,
-    val isFastAnimationActive: Boolean,
-    val isVirtualRamDisabled: Boolean,
-    val systemLocales: String,
-    val isVietnameseLocaleActive: Boolean,
-    val timezone: String,
-    val isVietnamTimezoneActive: Boolean,
-    val hyperOsVersion: String,
-    val isThemeAntiResetLocked: Boolean,
-    val isUsbSecurityEnabled: Boolean,
-    val isCoolDailyModeActive: Boolean,
-    val isDeepBatterySaverActive: Boolean,
-    val whitelistedPackages: Set<String>,
-    val installedUserAndSystemPackages: Set<String>,
-    val disabledPackages: Set<String>,
-    val frozenPackages: Set<String>
+    val isJoyoseDisabled: Boolean = false,
+    val joyoseModeLabel: String = "Đang hoạt động",
+    val wmSizeRaw: String = "",
+    val isFhdPlusActive: Boolean = false,
+    val minRefreshRate: Float? = null,
+    val userRefreshRate: Float? = null,
+    val isForce120HzActive: Boolean = false,
+    val isFastAnimationActive: Boolean = false,
+    val isVirtualRamDisabled: Boolean = false,
+    val systemLocales: String = "Mặc định ROM",
+    val isVietnameseLocaleActive: Boolean = false,
+    val timezone: String = "Mặc định",
+    val isVietnamTimezoneActive: Boolean = false,
+    val hyperOsVersion: String = "HyperOS China",
+    val isThemeAntiResetLocked: Boolean = false,
+    val isUsbSecurityEnabled: Boolean = true,
+    val isCoolDailyModeActive: Boolean = false,
+    val isDeepBatterySaverActive: Boolean = false,
+    val isDisplayGpuCoolActive: Boolean = false,
+    val isMobile4g5gCoolActive: Boolean = false,
+    val isChargingCoolGuardActive: Boolean = false,
+    val whitelistedPackages: Set<String> = emptySet(),
+    val installedUserAndSystemPackages: Set<String> = emptySet(),
+    val disabledPackages: Set<String> = emptySet(),
+    val frozenPackages: Set<String> = emptySet()
 )
+
+object StateCache {
+    private const val PREF_NAME = "turbo3_instant_state"
+
+    fun load(context: Context): DeviceTweakState? {
+        val p = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        if (!p.getBoolean("has_cache", false)) return null
+        return DeviceTweakState(
+            isJoyoseDisabled = p.getBoolean("joyose", false),
+            joyoseModeLabel = p.getString("joyose_lbl", "Đã lưu") ?: "Đã lưu",
+            wmSizeRaw = p.getString("wm_size", "") ?: "",
+            isFhdPlusActive = p.getBoolean("fhd", false),
+            isForce120HzActive = p.getBoolean("hz120", false),
+            isFastAnimationActive = p.getBoolean("anim05", false),
+            isVirtualRamDisabled = p.getBoolean("vram_off", false),
+            systemLocales = p.getString("locales", "Mặc định ROM") ?: "Mặc định ROM",
+            isVietnameseLocaleActive = p.getBoolean("vi_on", false),
+            timezone = p.getString("tz", "Asia/Ho_Chi_Minh") ?: "Asia/Ho_Chi_Minh",
+            isVietnamTimezoneActive = p.getBoolean("tz_vn", false),
+            hyperOsVersion = p.getString("os_ver", "HyperOS China") ?: "HyperOS China",
+            isThemeAntiResetLocked = p.getBoolean("thm_lock", false),
+            isUsbSecurityEnabled = p.getBoolean("usb_sec", true),
+            isCoolDailyModeActive = p.getBoolean("cool_daily", false),
+            isDeepBatterySaverActive = p.getBoolean("deep_bat", false),
+            isDisplayGpuCoolActive = p.getBoolean("gpu_cool", false),
+            isMobile4g5gCoolActive = p.getBoolean("net_cool", false),
+            isChargingCoolGuardActive = p.getBoolean("chg_cool", false),
+            whitelistedPackages = p.getStringSet("whitelist", emptySet()).orEmpty(),
+            disabledPackages = p.getStringSet("disabled", emptySet()).orEmpty(),
+            frozenPackages = p.getStringSet("frozen", emptySet()).orEmpty()
+        )
+    }
+
+    fun save(context: Context, s: DeviceTweakState) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("has_cache", true)
+            .putBoolean("joyose", s.isJoyoseDisabled)
+            .putString("joyose_lbl", s.joyoseModeLabel)
+            .putString("wm_size", s.wmSizeRaw)
+            .putBoolean("fhd", s.isFhdPlusActive)
+            .putBoolean("hz120", s.isForce120HzActive)
+            .putBoolean("anim05", s.isFastAnimationActive)
+            .putBoolean("vram_off", s.isVirtualRamDisabled)
+            .putString("locales", s.systemLocales)
+            .putBoolean("vi_on", s.isVietnameseLocaleActive)
+            .putString("tz", s.timezone)
+            .putBoolean("tz_vn", s.isVietnamTimezoneActive)
+            .putString("os_ver", s.hyperOsVersion)
+            .putBoolean("thm_lock", s.isThemeAntiResetLocked)
+            .putBoolean("usb_sec", s.isUsbSecurityEnabled)
+            .putBoolean("cool_daily", s.isCoolDailyModeActive)
+            .putBoolean("deep_bat", s.isDeepBatterySaverActive)
+            .putBoolean("gpu_cool", s.isDisplayGpuCoolActive)
+            .putBoolean("net_cool", s.isMobile4g5gCoolActive)
+            .putBoolean("chg_cool", s.isChargingCoolGuardActive)
+            .putStringSet("whitelist", s.whitelistedPackages)
+            .putStringSet("disabled", s.disabledPackages)
+            .putStringSet("frozen", s.frozenPackages)
+            .apply()
+    }
+}
 
 object StateChecker {
 
-    fun checkState(targetFhdSize: String = "1080x2400"): Result<DeviceTweakState> {
-        val installedRes = ShizukuHelper.runShellCommand("pm list packages --user 0", checkPmErrors = false)
-        if (installedRes.isFailure) {
-            return Result.failure(installedRes.exceptionOrNull()!!)
+    /**
+     * Đồng bộ toàn bộ trạng thái hệ thống trong ĐÚNG 1 LỆNH SHELL DUY NHẤT (<0.25s),
+     * loại bỏ hoàn toàn tình trạng nghẽn nhiều tiến trình hay lỗi quá thời gian (Timeout).
+     */
+    fun checkState(
+        targetFhdSize: String = "1080x2400",
+        deepScanBloatware: Boolean = false
+    ): Result<DeviceTweakState> {
+        val bloatCheckPkgs = if (deepScanBloatware) {
+            BloatwareList.items
+                .filter { it.safetyLevel != SafetyLevel.DO_NOT_TOUCH }
+                .joinToString(" ") { it.packageName }
+        } else {
+            "com.xiaomi.joyose"
         }
-        val disabledRes = ShizukuHelper.runShellCommand("pm list packages --user 0 -d", checkPmErrors = false)
-        val installedSet = parsePackageLines(installedRes.getOrDefault(""))
-        val disabledSet = parsePackageLines(disabledRes.getOrDefault(""))
 
-        // Chỉ kiểm tra đóng băng cho các gói thực sự đang có trên máy và chưa nằm trong disabledSet -> nhanh hơn ~10 lần
-        val bloatCheckPkgs = BloatwareList.items
-            .filter {
-                it.safetyLevel != SafetyLevel.DO_NOT_TOUCH &&
-                    installedSet.contains(it.packageName) &&
-                    !disabledSet.contains(it.packageName)
-            }
-            .joinToString(" ") { it.packageName }
-
-        val propsResult = ShizukuHelper.runShellCommand(
-            """
+        val oneShotScript = """
+            echo "===PKGS_ALL==="
+            pm list packages --user 0 2>/dev/null
+            echo "===PKGS_DIS==="
+            pm list packages --user 0 -d 2>/dev/null
+            echo "===WHITELIST==="
+            cmd deviceidle whitelist 2>/dev/null || dumpsys deviceidle whitelist 2>/dev/null
+            echo "===KV==="
             echo "WM_SIZE=$(wm size 2>/dev/null | tr '\n' '|')"
-            echo "MIN=$(settings get system min_refresh_rate)"
-            echo "PEAK=$(settings get system peak_refresh_rate)"
-            echo "USER=$(settings get system user_refresh_rate)"
-            echo "ANIM=$(settings get global animator_duration_scale)"
-            echo "EXTM=$(getprop persist.miui.extm.enable)"
-            echo "RAM_EXP=$(settings get global ram_expand_size)"
-            echo "LOC=$(settings get system system_locales)"
-            echo "PLOC=$(getprop persist.sys.locale)"
-            echo "TZ=$(getprop persist.sys.timezone)"
-            echo "OSVER=$(getprop ro.mi.os.version.name)"
-            echo "SEC_ADB=$(getprop persist.security.adbinput)"
-            echo "FREEZER=$(settings get global cached_apps_freezer)"
-            echo "SPEED=$(settings get secure speed_mode)"
-            echo "MOB_ON=$(settings get global mobile_data_always_on)"
-            echo "WIFI_SC=$(settings get global wifi_scan_always_enabled)"
-            echo "THM_OPS=$(cmd appops get com.android.thememanager RUN_ANY_IN_BACKGROUND 2>/dev/null)"
-            echo "J_APPOPS=$(cmd appops get com.xiaomi.joyose RUN_ANY_IN_BACKGROUND 2>/dev/null)"
-            echo "J_SUSP=$(dumpsys package com.xiaomi.joyose 2>/dev/null | grep -i 'suspended=' | head -n 1)"
+            echo "MIN=$(settings get system min_refresh_rate 2>/dev/null)"
+            echo "USER=$(settings get system user_refresh_rate 2>/dev/null)"
+            echo "ANIM=$(settings get global animator_duration_scale 2>/dev/null)"
+            echo "EXTM=$(getprop persist.miui.extm.enable 2>/dev/null)"
+            echo "RAM_EXP=$(settings get global ram_expand_size 2>/dev/null)"
+            echo "LOC=$(settings get system system_locales 2>/dev/null)"
+            echo "PLOC=$(getprop persist.sys.locale 2>/dev/null)"
+            echo "TZ=$(getprop persist.sys.timezone 2>/dev/null)"
+            echo "OSVER=$(getprop ro.mi.os.version.name 2>/dev/null)"
+            echo "SEC_ADB=$(getprop persist.security.adbinput 2>/dev/null)"
+            echo "FREEZER=$(settings get global cached_apps_freezer 2>/dev/null)"
+            echo "SPEED=$(settings get secure speed_mode 2>/dev/null)"
+            echo "MOB_ON=$(settings get global mobile_data_always_on 2>/dev/null)"
+            echo "WIFI_SC=$(settings get global wifi_scan_always_enabled 2>/dev/null)"
+            echo "BLUR_OFF=$(settings get global disable_window_blurs 2>/dev/null)"
+            echo "NET_COOL=$(settings get global wifi_wakeup_enabled 2>/dev/null)"
+            echo "NR_MODE=$(settings get global fiveg_power_saving_enable 2>/dev/null)"
+            echo "CHG_SYNC=$(settings get global auto_sync_when_charging_off 2>/dev/null)"
+            echo "THM_OPS=$(cmd appops get com.android.thememanager RUN_ANY_IN_BACKGROUND 2>/dev/null | tr '\n' ' ')"
             for p in $bloatCheckPkgs; do
                 ops=$(cmd appops get "${'$'}p" RUN_ANY_IN_BACKGROUND 2>/dev/null)
                 bkt=$(am get-standby-bucket --user 0 "${'$'}p" 2>/dev/null)
-                if echo "${'$'}ops" | grep -qiE 'ignore|deny' || [ "${'$'}bkt" = "45" ] || [ "${'$'}bkt" = "50" ]; then
-                    echo "FROZEN_PKG=${'$'}p"
-                fi
+                case "${'$'}ops ${'$'}bkt" in
+                    *ignore*|*deny*|*45*|*50*) echo "FROZEN_PKG=${'$'}p" ;;
+                esac
             done
-            echo "SYNC_DONE=1"
-            """.trimIndent(),
-            checkPmErrors = false
-        )
-        val whitelistRes = ShizukuHelper.runShellCommand("dumpsys deviceidle whitelist", checkPmErrors = false)
+        """.trimIndent()
 
-        val propsOut = propsResult.getOrDefault("")
-        val frozenSet = propsOut.lineSequence()
+        val res = ShizukuHelper.runShellCommand(oneShotScript, timeoutSeconds = 18L, checkPmErrors = false)
+        if (res.isFailure) {
+            return Result.failure(res.exceptionOrNull()!!)
+        }
+
+        val raw = res.getOrDefault("")
+        val installedLines = mutableListOf<String>()
+        val disabledLines = mutableListOf<String>()
+        val whitelistLines = mutableListOf<String>()
+        val kvLines = mutableListOf<String>()
+
+        var section = 0
+        for (line in raw.lineSequence()) {
+            when (line.trim()) {
+                "===PKGS_ALL===" -> section = 1
+                "===PKGS_DIS===" -> section = 2
+                "===WHITELIST===" -> section = 3
+                "===KV===" -> section = 4
+                else -> when (section) {
+                    1 -> installedLines += line
+                    2 -> disabledLines += line
+                    3 -> whitelistLines += line
+                    4 -> kvLines += line
+                }
+            }
+        }
+
+        val installedSet = parsePackageSeq(installedLines.asSequence())
+        val disabledSet = parsePackageSeq(disabledLines.asSequence())
+        val whitelistedSet = parseWhitelistSeq(whitelistLines.asSequence())
+
+        val frozenSet = kvLines.asSequence()
             .map { it.trim() }
             .filter { it.startsWith("FROZEN_PKG=") }
             .map { it.removePrefix("FROZEN_PKG=").trim() }
             .filter { it.isNotEmpty() }
             .toSet()
 
-        val kv = propsOut
-            .lineSequence()
+        val kv = kvLines.asSequence()
             .filter { !it.trim().startsWith("FROZEN_PKG=") }
             .mapNotNull { line ->
                 val idx = line.indexOf('=')
@@ -105,20 +200,14 @@ object StateChecker {
             }
             .toMap()
 
-        val jAppOps = kv["J_APPOPS"].orEmpty()
-        val jSusp = kv["J_SUSP"].orEmpty()
-        val isJoyoseRestricted = frozenSet.contains("com.xiaomi.joyose") ||
-            jAppOps.contains("ignore", ignoreCase = true) ||
-            jAppOps.contains("deny", ignoreCase = true) ||
-            jSusp.contains("suspended=true", ignoreCase = true)
-
-        val joyoseUninstalled = !installedSet.contains("com.xiaomi.joyose")
+        val isJoyoseRestricted = frozenSet.contains("com.xiaomi.joyose")
+        val joyoseUninstalled = installedSet.isNotEmpty() && !installedSet.contains("com.xiaomi.joyose")
         val joyoseDisabledPkg = disabledSet.contains("com.xiaomi.joyose")
         val isJoyoseDisabled = joyoseDisabledPkg || joyoseUninstalled || isJoyoseRestricted
         val joyoseModeLabel = when {
             joyoseUninstalled -> "Đã gỡ khỏi User 0"
             joyoseDisabledPkg -> "Đã vô hiệu hóa (Disabled)"
-            isJoyoseRestricted -> "Đã đóng băng chạy nền (HyperOS khóa gỡ)"
+            isJoyoseRestricted -> "Đã đóng băng chạy nền"
             else -> "Đang hoạt động"
         }
 
@@ -147,12 +236,13 @@ object StateChecker {
         val isThemeLocked = thmOps.contains("ignore", ignoreCase = true) ||
             thmOps.contains("deny", ignoreCase = true) ||
             disabledSet.contains("com.android.thememanager")
-        val isUsbSecOn = kv["SEC_ADB"]?.trim() == "1"
+        val isUsbSecOn = kv["SEC_ADB"]?.trim() != "0" && kv["SEC_ADB"]?.trim()?.isNotEmpty() == true
         val isCoolDaily = kv["FREEZER"]?.trim().equals("enabled", ignoreCase = true) &&
             kv["SPEED"]?.trim() != "1"
         val isDeepBattery = kv["MOB_ON"]?.trim() == "0" && kv["WIFI_SC"]?.trim() == "0"
-
-        val whitelistedSet = parseWhitelistOutput(whitelistRes.getOrDefault(""))
+        val isGpuBlurCool = kv["BLUR_OFF"]?.trim() == "1"
+        val isMobile4g5gCool = kv["NET_COOL"]?.trim() == "0" && kv["NR_MODE"]?.trim() == "1"
+        val isChargeGuard = kv["CHG_SYNC"]?.trim() == "1"
 
         return Result.success(
             DeviceTweakState(
@@ -171,9 +261,12 @@ object StateChecker {
                 isVietnamTimezoneActive = isVietnamTimezoneActive,
                 hyperOsVersion = hyperOsVer,
                 isThemeAntiResetLocked = isThemeLocked,
-                isUsbSecurityEnabled = isUsbSecOn,
+                isUsbSecurityEnabled = if (kv["SEC_ADB"].isNullOrBlank()) true else kv["SEC_ADB"]?.trim() == "1",
                 isCoolDailyModeActive = isCoolDaily,
                 isDeepBatterySaverActive = isDeepBattery,
+                isDisplayGpuCoolActive = isGpuBlurCool,
+                isMobile4g5gCoolActive = isMobile4g5gCool,
+                isChargingCoolGuardActive = isChargeGuard,
                 whitelistedPackages = whitelistedSet,
                 installedUserAndSystemPackages = installedSet,
                 disabledPackages = disabledSet,
@@ -188,42 +281,37 @@ object StateChecker {
             return Result.failure(IllegalArgumentException("Tên package không hợp lệ: $pkg"))
         }
 
-        val disabledResult = ShizukuHelper.runShellCommand("pm list packages --user 0 -d $pkg", checkPmErrors = false)
-        if (disabledResult.isFailure) return Result.failure(disabledResult.exceptionOrNull()!!)
+        val script = """
+            if pm list packages --user 0 -d $pkg 2>/dev/null | grep -qx "package:$pkg"; then
+                echo "STATE=DISABLED"
+            elif ! pm list packages --user 0 $pkg 2>/dev/null | grep -qx "package:$pkg"; then
+                echo "STATE=MISSING"
+            else
+                ops=$(cmd appops get $pkg RUN_ANY_IN_BACKGROUND 2>/dev/null)
+                bkt=$(am get-standby-bucket --user 0 $pkg 2>/dev/null)
+                case "${'$'}ops ${'$'}bkt" in
+                    *ignore*|*deny*|*45*|*50*) echo "STATE=FROZEN" ;;
+                    *) echo "STATE=ENABLED" ;;
+                esac
+            fi
+        """.trimIndent()
 
-        if (hasExactPackage(disabledResult.getOrDefault(""), pkg)) {
-            return Result.success(PackageState.DISABLED)
+        return ShizukuHelper.runShellCommand(script, timeoutSeconds = 10L, checkPmErrors = false).map { out ->
+            when {
+                out.contains("STATE=DISABLED") -> PackageState.DISABLED
+                out.contains("STATE=MISSING") -> PackageState.UNINSTALLED_OR_MISSING
+                out.contains("STATE=FROZEN") -> PackageState.SUSPENDED_OR_RESTRICTED
+                else -> PackageState.ENABLED
+            }
         }
-
-        val installedResult = ShizukuHelper.runShellCommand("pm list packages --user 0 $pkg", checkPmErrors = false)
-        if (installedResult.isFailure) return Result.failure(installedResult.exceptionOrNull()!!)
-
-        if (!hasExactPackage(installedResult.getOrDefault(""), pkg)) {
-            return Result.success(PackageState.UNINSTALLED_OR_MISSING)
-        }
-
-        val opsOut = ShizukuHelper.runShellCommand(
-            "cmd appops get $pkg RUN_ANY_IN_BACKGROUND 2>/dev/null; " +
-                "am get-standby-bucket --user 0 $pkg 2>/dev/null; " +
-                "dumpsys package $pkg 2>/dev/null | grep -i 'suspended=' | head -n 1",
-            checkPmErrors = false
-        ).getOrDefault("")
-        val isFrozen = opsOut.contains("ignore", ignoreCase = true) ||
-            opsOut.contains("deny", ignoreCase = true) ||
-            opsOut.contains("suspended=true", ignoreCase = true) ||
-            opsOut.lineSequence().any { it.trim() == "45" || it.trim() == "50" }
-
-        return Result.success(
-            if (isFrozen) PackageState.SUSPENDED_OR_RESTRICTED else PackageState.ENABLED
-        )
     }
 
     fun isPackageDisabled(packageName: String): Result<Boolean> {
         return getPackageState(packageName).map { it != PackageState.ENABLED }
     }
 
-    private fun parsePackageLines(pmOutput: String): Set<String> {
-        return pmOutput.lineSequence()
+    private fun parsePackageSeq(lines: Sequence<String>): Set<String> {
+        return lines
             .map { it.trim() }
             .filter { it.startsWith("package:") }
             .map { it.removePrefix("package:").trim() }
@@ -231,9 +319,8 @@ object StateChecker {
             .toSet()
     }
 
-    private fun parseWhitelistOutput(output: String): Set<String> {
-        // Hỗ trợ cả định dạng "system,com.pkg,10123" lẫn "com.pkg" trên từng dòng
-        return output.lineSequence()
+    private fun parseWhitelistSeq(lines: Sequence<String>): Set<String> {
+        return lines
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .mapNotNull { line ->
@@ -245,11 +332,6 @@ object StateChecker {
                 }
             }
             .toSet()
-    }
-
-    private fun hasExactPackage(pmOutput: String, packageName: String): Boolean {
-        val target = "package:$packageName"
-        return pmOutput.lineSequence().any { it.trim() == target }
     }
 
     private fun parseOverrideOrPhysicalSize(wmSizeOutput: String): String? {

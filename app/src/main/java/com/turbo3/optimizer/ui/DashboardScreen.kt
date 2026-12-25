@@ -49,6 +49,7 @@ fun DashboardScreen(
     onSelectTheme: (AppThemeStyle) -> Unit,
     onRequestPermission: () -> Unit,
     onRefreshState: () -> Unit,
+    onOptimisticUpdate: ((DeviceTweakState) -> DeviceTweakState) -> Unit,
     onStatusMessage: (String) -> Unit,
     onOpenDevOptions: () -> Unit,
     onOpenGameTurbo: () -> Unit,
@@ -83,8 +84,8 @@ fun DashboardScreen(
             busy = false
             result.fold(
                 onSuccess = { detail ->
-                    val msg = if (detail.isNotBlank() && detail.length < 90 && !detail.startsWith("OK")) {
-                        "$label: $detail"
+                    val msg = if (detail.isNotBlank() && detail.length < 95 && !detail.startsWith("OK")) {
+                        detail
                     } else {
                         "$label thành công"
                     }
@@ -92,6 +93,42 @@ fun DashboardScreen(
                     onRefreshState()
                 },
                 onFailure = { err ->
+                    onStatusMessage("$label lỗi: ${err.message ?: "không rõ"}")
+                    onRefreshState()
+                }
+            )
+        }
+    }
+
+    /**
+     * Gạt công tắc là chuyển sang Bật/Tắt NGAY LẬP TỨC (0ms), không khóa xám các nút khác,
+     * chạy ngầm lệnh shell và chỉ hoàn tác nếu lệnh thực sự lỗi.
+     */
+    fun runInstantToggle(
+        label: String,
+        optimisticTransform: (DeviceTweakState) -> DeviceTweakState,
+        revertTransform: (DeviceTweakState) -> DeviceTweakState,
+        block: () -> Result<String>
+    ) {
+        if (!ShizukuHelper.hasPermission()) {
+            onRequestPermission()
+            return
+        }
+        onOptimisticUpdate(optimisticTransform)
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { block() }
+            result.fold(
+                onSuccess = { detail ->
+                    val msg = if (detail.isNotBlank() && detail.length < 95 && !detail.startsWith("OK")) {
+                        detail
+                    } else {
+                        "$label thành công"
+                    }
+                    onStatusMessage(msg)
+                    onRefreshState()
+                },
+                onFailure = { err ->
+                    onOptimisticUpdate(revertTransform)
                     onStatusMessage("$label lỗi: ${err.message ?: "không rõ"}")
                     onRefreshState()
                 }
@@ -151,7 +188,7 @@ fun DashboardScreen(
                 ) {
                     Column {
                         Text(
-                            text = "TỐI ƯU HÓA TURBO 3 • v2.4",
+                            text = "TỐI ƯU HÓA TURBO 3 • v2.5",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = colors.text
@@ -478,9 +515,9 @@ fun DashboardScreen(
                                 color = colors.text
                             )
                             val gameSub = if (activeGameLabels.isNotEmpty()) {
-                                "Đã nhận diện ${activeGameLabels.size} game (${activeGameLabels.take(3).joinToString()}) • Tối ưu Render GPU, RAM & Nhiệt độ"
+                                "Đã nhận diện ${activeGameLabels.size} game (${activeGameLabels.take(3).joinToString()}) • Công thức Vàng 90FPS & Render 85% siêu mát"
                             } else {
-                                "3 chế độ: Mượt & Mát (-3~5°C) • Bung Max FPS 120Hz • Siêu Mát Tiết Kiệm Pin"
+                                "4 chế độ: Mượt Mát 90FPS (-5~6°C) • 120FPS Mát • Bung Max 120FPS • Siêu Mát 60FPS"
                             }
                             Text(gameSub, style = MaterialTheme.typography.bodySmall, color = colors.subtext)
                         }
@@ -494,11 +531,12 @@ fun DashboardScreen(
                                     if (activeGamePkgs.isEmpty()) {
                                         onOpenGameTurbo()
                                     } else {
-                                        runAction("Game Turbo Mượt & Mát") {
+                                        runAction("Game Turbo 90FPS Mát") {
                                             TurboCommands.applyGameTurboProfile(
                                                 packages = activeGamePkgs,
-                                                mode = GameProfileMode.COOL_SMOOTH,
-                                                enableDnd = false
+                                                mode = GameProfileMode.GOLDEN_90_COOL,
+                                                enableDnd = false,
+                                                optimize4g5gPing = true
                                             )
                                         }
                                     }
@@ -506,7 +544,7 @@ fun DashboardScreen(
                                 enabled = !busy,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Kích hoạt Mượt & Mát")
+                                Text("Bật 90FPS Siêu Mát")
                             }
                             OutlinedButton(
                                 onClick = onOpenGameTurbo,
@@ -562,12 +600,69 @@ fun DashboardScreen(
 
             item {
                 TweakSwitchCard(
-                    title = "Chế độ Sài Máy Mát Mẻ (Cool Daily)",
-                    subtitle = "Đóng băng CPU app nền (Freezer) + Chặn tự ép xung ngầm + Quét động 60-120Hz",
-                    checked = tweakState?.isCoolDailyModeActive == true,
-                    enabled = !busy,
+                    title = "Tối ưu 4G/5G Đi Làm • Lướt Video • Game",
+                    subtitle = "Hạ nhiệt Modem 5G + Tắt dò Wi-Fi gây giật ping 200ms + Chặn app rác hút 4G/5G nền",
+                    checked = tweakState?.isMobile4g5gCoolActive == true,
+                    enabled = true,
                     onToggle = { checked ->
-                        runAction("Chế độ Sài Máy Mát") { TurboCommands.setCoolDailyMode(checked) }
+                        runInstantToggle(
+                            label = "Tối ưu 4G/5G Mát Máy",
+                            optimisticTransform = { it.copy(isMobile4g5gCoolActive = checked) },
+                            revertTransform = { it.copy(isMobile4g5gCoolActive = !checked) }
+                        ) { TurboCommands.setMobile4g5gCoolMode(checked) }
+                    }
+                )
+            }
+
+            item {
+                TweakSwitchCard(
+                    title = "Chế độ Sài Máy Mát Mẻ Hàng Ngày",
+                    subtitle = "Đóng băng CPU app nền (Freezer 0%) + Chặn tự ép xung ngầm + Quét động 60-120Hz",
+                    checked = tweakState?.isCoolDailyModeActive == true,
+                    enabled = true,
+                    onToggle = { checked ->
+                        runInstantToggle(
+                            label = "Chế độ Sài Máy Mát",
+                            optimisticTransform = {
+                                it.copy(
+                                    isCoolDailyModeActive = checked,
+                                    isForce120HzActive = if (checked) false else it.isForce120HzActive
+                                )
+                            },
+                            revertTransform = { it.copy(isCoolDailyModeActive = !checked) }
+                        ) { TurboCommands.setCoolDailyMode(checked) }
+                    }
+                )
+            }
+
+            item {
+                TweakSwitchCard(
+                    title = "Hạ nhiệt Màn hình & GPU (Lướt Video Mát)",
+                    subtitle = "Tắt làm mờ kính đa lớp nặng GPU thời gian thực của HyperOS (giảm ~18% tải GPU)",
+                    checked = tweakState?.isDisplayGpuCoolActive == true,
+                    enabled = true,
+                    onToggle = { checked ->
+                        runInstantToggle(
+                            label = "Hạ nhiệt GPU & Màn hình",
+                            optimisticTransform = { it.copy(isDisplayGpuCoolActive = checked) },
+                            revertTransform = { it.copy(isDisplayGpuCoolActive = !checked) }
+                        ) { TurboCommands.setDisplayGpuCoolMode(checked) }
+                    }
+                )
+            }
+
+            item {
+                TweakSwitchCard(
+                    title = "Bảo vệ Mát Máy Khi Vừa Sạc Vừa Sài",
+                    subtitle = "Chặn đồng bộ Cloud / tự cập nhật ngầm gây nóng ran lúc cắm sạc",
+                    checked = tweakState?.isChargingCoolGuardActive == true,
+                    enabled = true,
+                    onToggle = { checked ->
+                        runInstantToggle(
+                            label = "Bảo vệ Mát Khi Sạc",
+                            optimisticTransform = { it.copy(isChargingCoolGuardActive = checked) },
+                            revertTransform = { it.copy(isChargingCoolGuardActive = !checked) }
+                        ) { TurboCommands.setChargingCoolGuard(checked) }
                     }
                 )
             }
@@ -584,9 +679,18 @@ fun DashboardScreen(
                     title = "Mở khóa hiệu năng (Tắt Joyose)",
                     subtitle = joyoseSub,
                     checked = tweakState?.isJoyoseDisabled == true,
-                    enabled = !busy,
+                    enabled = true,
                     onToggle = { checked ->
-                        runAction("Joyose") { TurboCommands.setJoyoseDisabled(checked) }
+                        runInstantToggle(
+                            label = "Joyose",
+                            optimisticTransform = {
+                                it.copy(
+                                    isJoyoseDisabled = checked,
+                                    joyoseModeLabel = if (checked) "Đang áp dụng..." else "Đang bật lại..."
+                                )
+                            },
+                            revertTransform = { it.copy(isJoyoseDisabled = !checked) }
+                        ) { TurboCommands.setJoyoseDisabled(checked) }
                     }
                 )
             }
@@ -597,9 +701,13 @@ fun DashboardScreen(
                     subtitle = tweakState?.wmSizeRaw?.replace("\n", " • ")?.ifBlank { "1080x2400 (425dpi) giảm tải GPU" }
                         ?: "1080x2400 (425dpi) giảm tải GPU",
                     checked = tweakState?.isFhdPlusActive == true,
-                    enabled = !busy,
+                    enabled = true,
                     onToggle = { checked ->
-                        runAction("Đổi độ phân giải") { TurboCommands.setFhdPlusMode(checked) }
+                        runInstantToggle(
+                            label = "Đổi độ phân giải",
+                            optimisticTransform = { it.copy(isFhdPlusActive = checked) },
+                            revertTransform = { it.copy(isFhdPlusActive = !checked) }
+                        ) { TurboCommands.setFhdPlusMode(checked) }
                     }
                 )
             }
@@ -609,9 +717,13 @@ fun DashboardScreen(
                     title = "Ép tần số quét 120Hz toàn cục",
                     subtitle = "Khóa min/peak/MIUI refresh rate ở 120Hz mượt mọi app",
                     checked = tweakState?.isForce120HzActive == true,
-                    enabled = !busy,
+                    enabled = true,
                     onToggle = { checked ->
-                        runAction("Ép 120Hz") { TurboCommands.force120Hz(checked) }
+                        runInstantToggle(
+                            label = "Ép 120Hz",
+                            optimisticTransform = { it.copy(isForce120HzActive = checked) },
+                            revertTransform = { it.copy(isForce120HzActive = !checked) }
+                        ) { TurboCommands.force120Hz(checked) }
                     }
                 )
             }
@@ -625,9 +737,13 @@ fun DashboardScreen(
                     title = "Siêu Tiết Kiệm Pin Ngầm (Deep Battery)",
                     subtitle = "Ngắt 4G/5G chạy ngầm khi có Wi-Fi + Tắt quét Wi-Fi/BLE/Log + Adaptive Battery",
                     checked = tweakState?.isDeepBatterySaverActive == true,
-                    enabled = !busy,
+                    enabled = true,
                     onToggle = { checked ->
-                        runAction("Tiết kiệm pin sâu") { TurboCommands.setDeepBatterySaverMode(checked) }
+                        runInstantToggle(
+                            label = "Tiết kiệm pin sâu",
+                            optimisticTransform = { it.copy(isDeepBatterySaverActive = checked) },
+                            revertTransform = { it.copy(isDeepBatterySaverActive = !checked) }
+                        ) { TurboCommands.setDeepBatterySaverMode(checked) }
                     }
                 )
             }
@@ -637,9 +753,13 @@ fun DashboardScreen(
                     title = "Tăng tốc chuyển cảnh (Animation 0.5x)",
                     subtitle = "Giảm một nửa độ trễ mở/đóng app trên HyperOS",
                     checked = tweakState?.isFastAnimationActive == true,
-                    enabled = !busy,
+                    enabled = true,
                     onToggle = { checked ->
-                        runAction("Tốc độ chuyển cảnh") { TurboCommands.setFastAnimations(checked) }
+                        runInstantToggle(
+                            label = "Tốc độ chuyển cảnh",
+                            optimisticTransform = { it.copy(isFastAnimationActive = checked) },
+                            revertTransform = { it.copy(isFastAnimationActive = !checked) }
+                        ) { TurboCommands.setFastAnimations(checked) }
                     }
                 )
             }
@@ -649,9 +769,13 @@ fun DashboardScreen(
                     title = "Tắt RAM ảo (Memory Extension)",
                     subtitle = "Bảo vệ chip nhớ UFS 4.0 và giảm khựng đa nhiệm",
                     checked = tweakState?.isVirtualRamDisabled == true,
-                    enabled = !busy,
+                    enabled = true,
                     onToggle = { checked ->
-                        runAction("RAM ảo") { TurboCommands.setVirtualRamDisabled(checked) }
+                        runInstantToggle(
+                            label = "RAM ảo",
+                            optimisticTransform = { it.copy(isVirtualRamDisabled = checked) },
+                            revertTransform = { it.copy(isVirtualRamDisabled = !checked) }
+                        ) { TurboCommands.setVirtualRamDisabled(checked) }
                     }
                 )
             }
@@ -674,7 +798,6 @@ fun DashboardScreen(
                     }
                     OutlinedButton(
                         onClick = {
-                            onStatusMessage("Đang tối ưu ROM, TRIM UFS 4.0 & ART (20–60 giây)...")
                             runAction("Tối ưu ROM sâu") {
                                 TurboCommands.optimizeRomDeep()
                             }

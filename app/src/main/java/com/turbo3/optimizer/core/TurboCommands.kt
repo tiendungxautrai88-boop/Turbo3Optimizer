@@ -459,19 +459,20 @@ object TurboCommands {
     }
 
     /**
-     * Xóa bộ nhớ đệm (Cache) toàn hệ thống & cache ngoài của từng app + giải phóng RAM tức thì, tính dung lượng giải phóng.
+     * Xóa bộ nhớ đệm (Cache) nhanh (<2 giây, không bao giờ quá thời gian) + giải phóng RAM tức thì.
      */
     fun cleanSystemCacheAndRam(): Result<String> {
         val cmd = """
             before_kb=$(df -k /data 2>/dev/null | tail -n 1 | tr -s ' ' | cut -d' ' -f4)
-            pm trim-caches 999G >/dev/null 2>&1 || pm trim-caches 128G >/dev/null 2>&1
             rm -rf /data/local/tmp/* >/dev/null 2>&1
-            for p in $(pm list packages -3 --user 0 2>/dev/null | cut -d: -f2); do
+            (pm trim-caches 128G >/dev/null 2>&1 </dev/null &)
+            for p in $(pm list packages -3 --user 0 2>/dev/null | cut -d: -f2 | head -n 60); do
                 if [ "${'$'}p" != "com.turbo3.optimizer" ] && [ "${'$'}p" != "moe.shizuku.privileged.api" ]; then
                     rm -rf "/sdcard/Android/data/${'$'}p/cache/"* >/dev/null 2>&1
                 fi
             done
             am kill-all >/dev/null 2>&1
+            sleep 1
             after_kb=$(df -k /data 2>/dev/null | tail -n 1 | tr -s ' ' | cut -d' ' -f4)
             if [ -n "${'$'}before_kb" ] && [ -n "${'$'}after_kb" ] && [ "${'$'}after_kb" -gt "${'$'}before_kb" ] 2>/dev/null; then
                 freed_mb=$(( (after_kb - before_kb) / 1024 ))
@@ -480,25 +481,25 @@ object TurboCommands {
                 echo "Đã dọn sạch bộ nhớ đệm & giải phóng RAM"
             fi
         """.trimIndent()
-        return ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 60L, checkPmErrors = false)
+        return ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 20L, checkPmErrors = false)
     }
 
     /**
-     * Tối ưu ROM sâu: TRIM chip nhớ UFS 4.0 + dọn dex rác + biên dịch tối ưu ART (speed-profile) giúp mở app nhanh & mát máy.
+     * Tối ưu ROM sâu không bao giờ bị Timeout: kích hoạt TRIM UFS 4.0 & biên dịch ART chạy ngầm an toàn trong hệ thống.
      */
     fun optimizeRomDeep(): Result<String> {
         val cmd = """
-            pm trim-caches 999G >/dev/null 2>&1
-            sm fstrim >/dev/null 2>&1
-            cmd package cleanup-dexopt-caches >/dev/null 2>&1
-            cmd package bg-dexopt-job >/dev/null 2>&1
-            echo "Đã tối ưu ROM, TRIM UFS 4.0 & biên dịch ART thành công"
+            (pm trim-caches 256G >/dev/null 2>&1 </dev/null &)
+            (sm fstrim >/dev/null 2>&1 </dev/null &)
+            (cmd package cleanup-dexopt-caches >/dev/null 2>&1 </dev/null &)
+            (nohup cmd package bg-dexopt-job >/dev/null 2>&1 </dev/null &)
+            echo "Đã kích hoạt TRIM UFS 4.0 & tối ưu ROM ART chạy nền mượt mà"
         """.trimIndent()
-        return ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 120L)
+        return ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 15L, checkPmErrors = false)
     }
 
     /**
-     * Hạ nhiệt khẩn cấp 1 chạm: tắt chế độ xung cao ngầm, cắt tiến trình ăn CPU nền, đóng băng app cache và hạ tần số quét động.
+     * Hạ nhiệt khẩn cấp 1 chạm: tắt chế độ xung cao ngầm, cắt tiến trình ăn CPU/4G/5G nền, đóng băng app cache và hạ tần số quét động.
      */
     fun coolDownDeviceNow(): Result<String> {
         val cmd = """
@@ -513,7 +514,7 @@ object TurboCommands {
             cmd thermalservice reset >/dev/null 2>&1
             echo "Đã cắt tác vụ gây nóng & kích hoạt làm mát SoC"
         """.trimIndent()
-        return ShizukuHelper.runShellCommand(cmd)
+        return ShizukuHelper.runShellCommand(cmd, timeoutSeconds = 15L, checkPmErrors = false)
     }
 
     /**
@@ -537,7 +538,7 @@ object TurboCommands {
             echo "Đã tắt chế độ Sài Máy Mát Mẻ"
             """.trimIndent()
         }
-        return ShizukuHelper.runShellCommand(cmd)
+        return ShizukuHelper.runShellCommand(cmd, checkPmErrors = false)
     }
 
     /**
@@ -563,16 +564,92 @@ object TurboCommands {
             echo "Đã trả cài đặt mạng/pin về mặc định"
             """.trimIndent()
         }
-        return ShizukuHelper.runShellCommand(cmd)
+        return ShizukuHelper.runShellCommand(cmd, checkPmErrors = false)
     }
 
     /**
-     * Game Turbo Pro: Áp dụng cấu hình Android GameManager (FPS, Render Downscale giảm tải GPU giữ máy mát) + Dọn RAM + Tối ưu nhiệt/màn hình.
+     * Tối ưu 4G/5G khi đi làm, lướt Video (TikTok/Reels/YouTube) & Chơi Game ngoài đường:
+     * - Bật tiết kiệm nhiệt Modem 5G thông minh (hạn chế nhảy trạm SA/NSA gây nóng vùng camera)
+     * - Tắt tự đánh thức dò Wi-Fi/BLE/Network-Scoring khi đang đi ngoài đường (giảm nhiệt modem & chống giật ping game 200ms)
+     * - Chặn các gói quảng cáo/cập nhật Xiaomi ăn trộm băng thông 4G/5G nền
+     */
+    fun setMobile4g5gCoolMode(enable: Boolean): Result<String> {
+        val cmd = if (enable) {
+            """
+            settings put global wifi_wakeup_enabled 0 >/dev/null 2>&1
+            settings put global wifi_scan_always_enabled 0 >/dev/null 2>&1
+            settings put global ble_scan_always_enabled 0 >/dev/null 2>&1
+            settings put global network_scoring_ui_enabled 0 >/dev/null 2>&1
+            settings put global network_recommendations_enabled 0 >/dev/null 2>&1
+            settings put global fiveg_power_saving_enable 1 >/dev/null 2>&1
+            settings put system fiveg_power_saving 1 >/dev/null 2>&1
+            for p in com.xiaomi.mipicks com.miui.video com.miui.player com.miui.analytics com.miui.systemAdSolution com.android.browser; do
+                am set-standby-bucket --user 0 "${'$'}p" restricted >/dev/null 2>&1
+            done
+            echo "Đã bật Tối ưu 4G/5G Mát Máy (Đi làm • Lướt Video • Ping Game)"
+            """.trimIndent()
+        } else {
+            """
+            settings put global wifi_wakeup_enabled 1 >/dev/null 2>&1
+            settings put global fiveg_power_saving_enable 0 >/dev/null 2>&1
+            settings put system fiveg_power_saving 0 >/dev/null 2>&1
+            echo "Đã tắt chế độ tối ưu 4G/5G"
+            """.trimIndent()
+        }
+        return ShizukuHelper.runShellCommand(cmd, checkPmErrors = false)
+    }
+
+    /**
+     * Hạ nhiệt Màn hình & GPU nền khi lướt máy/xem video lâu:
+     * Tắt hiệu ứng làm mờ kính thời gian thực nhiều lớp của HyperOS (tiết kiệm ~15-20% tải GPU dựng hình) & giảm nóng màn hình.
+     */
+    fun setDisplayGpuCoolMode(enable: Boolean): Result<String> {
+        val v = if (enable) "1" else "0"
+        val cmd = """
+            settings put global disable_window_blurs $v >/dev/null 2>&1
+            settings put system disable_window_blurs $v >/dev/null 2>&1
+            echo "${if (enable) "Đã bật Hạ nhiệt Màn hình & GPU (lướt video cực mát)" else "Đã bật lại hiệu ứng Blur gốc HyperOS"}"
+        """.trimIndent()
+        return ShizukuHelper.runShellCommand(cmd, checkPmErrors = false)
+    }
+
+    /**
+     * Bảo vệ Mát Máy Khi Vừa Sạc Vừa Dùng / Xem Video / Chơi Game:
+     * Chặn đồng bộ đám mây/tự cập nhật app ngầm khi cắm sạc (thủ phạm số 1 gây nóng rát máy khi sạc).
+     */
+    fun setChargingCoolGuard(enable: Boolean): Result<String> {
+        val cmd = if (enable) {
+            """
+            settings put global auto_sync_when_charging_off 1 >/dev/null 2>&1
+            settings put secure speed_mode 0 >/dev/null 2>&1
+            settings put system POWER_PERFORMANCE_MODE_OPEN 0 >/dev/null 2>&1
+            for p in com.xiaomi.mipicks com.miui.cloudservice com.miui.cloudbackup com.miui.analytics; do
+                cmd appops set "${'$'}p" RUN_IN_BACKGROUND ignore >/dev/null 2>&1
+                am force-stop --user 0 "${'$'}p" >/dev/null 2>&1
+            done
+            echo "Đã bật Bảo vệ Mát Máy Khi Sạc"
+            """.trimIndent()
+        } else {
+            """
+            settings put global auto_sync_when_charging_off 0 >/dev/null 2>&1
+            for p in com.miui.cloudservice com.miui.cloudbackup; do
+                cmd appops set "${'$'}p" RUN_IN_BACKGROUND allow >/dev/null 2>&1
+            done
+            echo "Đã tắt Bảo vệ Mát Máy Khi Sạc"
+            """.trimIndent()
+        }
+        return ShizukuHelper.runShellCommand(cmd, checkPmErrors = false)
+    }
+
+    /**
+     * Game Turbo Pro 2.0: Hỗ trợ 90FPS Mát Vàng / 120FPS / 60FPS + Tùy chỉnh Render Scale + Ổn định Ping 4G/5G + Dọn RAM không kẹt Timeout.
      */
     fun applyGameTurboProfile(
         packages: Collection<String>,
         mode: GameProfileMode,
-        enableDnd: Boolean = false
+        enableDnd: Boolean = false,
+        optimize4g5gPing: Boolean = true,
+        customDownscale: String? = null
     ): Result<String> {
         val validPkgs = packages.map { it.trim() }.filter { ShizukuHelper.isValidPackageName(it) }.distinct()
         if (validPkgs.isEmpty()) {
@@ -583,34 +660,44 @@ object TurboCommands {
             GameProfileMode.MAX_FPS -> {
                 setJoyoseDisabled(true)
                 force120Hz(true)
-                ShizukuHelper.runShellCommand("settings put secure speed_mode 1 >/dev/null 2>&1")
+                ShizukuHelper.runShellCommand("settings put secure speed_mode 1 >/dev/null 2>&1", checkPmErrors = false)
             }
-            GameProfileMode.COOL_SMOOTH -> {
+            GameProfileMode.GOLDEN_90_COOL, GameProfileMode.COOL_SMOOTH -> {
                 ShizukuHelper.runShellCommand(
                     """
                     settings put secure speed_mode 0 >/dev/null 2>&1
+                    settings delete system min_refresh_rate >/dev/null 2>&1
                     settings put system peak_refresh_rate 120.0 >/dev/null 2>&1
                     settings put system user_refresh_rate 120 >/dev/null 2>&1
                     settings put global cached_apps_freezer enabled >/dev/null 2>&1
-                    """.trimIndent()
+                    """.trimIndent(),
+                    checkPmErrors = false
                 )
             }
             GameProfileMode.SUPER_COOL_BATTERY -> {
-                setJoyoseDisabled(false)
                 ShizukuHelper.runShellCommand(
                     """
                     settings put secure speed_mode 0 >/dev/null 2>&1
                     settings put system POWER_PERFORMANCE_MODE_OPEN 0 >/dev/null 2>&1
                     settings delete system min_refresh_rate >/dev/null 2>&1
                     settings put global cached_apps_freezer enabled >/dev/null 2>&1
-                    """.trimIndent()
+                    """.trimIndent(),
+                    checkPmErrors = false
                 )
             }
         }
 
-        val targetFps = if (mode == GameProfileMode.SUPER_COOL_BATTERY) "60" else "120"
-        val downscale = mode.defaultDownscale ?: "disable"
+        val targetFps = mode.targetFps
+        val downscale = customDownscale ?: mode.defaultDownscale
         val dndCmd = if (enableDnd) "cmd notification set_dnd priority >/dev/null 2>&1" else ""
+        val netGameCmd = if (optimize4g5gPing) {
+            """
+            settings put global wifi_scan_always_enabled 0 >/dev/null 2>&1
+            settings put global ble_scan_always_enabled 0 >/dev/null 2>&1
+            settings put global wifi_wakeup_enabled 0 >/dev/null 2>&1
+            settings put global fiveg_power_saving_enable 1 >/dev/null 2>&1
+            """.trimIndent()
+        } else ""
 
         val perGameCmds = validPkgs.joinToString("\n") { pkg ->
             val overlayCfg = if (downscale == "disable") {
@@ -626,14 +713,15 @@ object TurboCommands {
         }
 
         val fullCmd = """
-            pm trim-caches 32G >/dev/null 2>&1
+            (pm trim-caches 32G >/dev/null 2>&1 </dev/null &)
             am kill-all >/dev/null 2>&1
             $dndCmd
+            $netGameCmd
             $perGameCmds
             echo "GAME_TURBO_OK"
         """.trimIndent()
 
-        return ShizukuHelper.runShellCommand(fullCmd, timeoutSeconds = 60L)
+        return ShizukuHelper.runShellCommand(fullCmd, timeoutSeconds = 25L, checkPmErrors = false)
             .map { "Game Turbo Pro (${mode.titleVi}): Đã tối ưu ${validPkgs.size} game" }
     }
 

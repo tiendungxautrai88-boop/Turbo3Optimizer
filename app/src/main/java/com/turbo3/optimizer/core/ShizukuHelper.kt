@@ -55,10 +55,6 @@ object ShizukuHelper {
         }
     }
 
-    /**
-     * Ghi trực tiếp luồng dữ liệu (VD: tệp APK) vào /data/local/tmp qua stdin của Shizuku
-     * để tránh hoàn toàn lỗi phân quyền Scoped Storage / FUSE trên Android 14/15.
-     */
     fun streamToRemoteFile(input: InputStream, remotePath: String, timeoutSeconds: Long = 60L): Result<Unit> {
         if (!hasPermission()) {
             return Result.failure(IllegalStateException("Chưa cấp quyền Shizuku"))
@@ -69,25 +65,32 @@ object ShizukuHelper {
                 process.outputStream.use { out -> input.copyTo(out) }
             })
             val outFuture = ioExecutor.submit(Callable {
-                process.inputStream.bufferedReader().use { it.readText() }
+                val reader = process.inputStream.bufferedReader()
+                var ok = false
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.contains("STREAM_OK")) {
+                        ok = true
+                        break
+                    }
+                }
+                ok
             })
             ioExecutor.submit {
                 runCatching { process.errorStream.bufferedReader().use { it.readText() } }
             }
 
             writeFuture.get(timeoutSeconds, TimeUnit.SECONDS)
-            val out = outFuture.get(15, TimeUnit.SECONDS)
+            val ok = outFuture.get(15, TimeUnit.SECONDS)
 
             ioExecutor.submit {
+                runCatching { process.inputStream.close() }
                 runCatching { process.waitFor() }
                 runCatching { process.destroy() }
             }
 
-            if (out.contains("STREAM_OK")) {
-                Result.success(Unit)
-            } else {
-                Result.failure(RuntimeException("Không thể ghi tệp tạm vào $remotePath"))
-            }
+            if (ok) Result.success(Unit)
+            else Result.failure(RuntimeException("Không thể ghi tệp tạm vào $remotePath"))
         } catch (e: Throwable) {
             Result.failure(RuntimeException(e.message ?: e.javaClass.simpleName, e))
         }
@@ -95,7 +98,7 @@ object ShizukuHelper {
 
     fun runShellCommand(
         command: String,
-        timeoutSeconds: Long = 35L,
+        timeoutSeconds: Long = 25L,
         checkPmErrors: Boolean = true
     ): Result<String> {
         if (!hasPermission()) {
@@ -113,40 +116,44 @@ object ShizukuHelper {
             }
 
             val process = startRemoteShell(wrappedCommand)
-            // Đóng stdin ngay để không có lệnh con nào chờ đọc bàn phím
             runCatching { process.outputStream.close() }
 
+            // QUAN TRỌNG: Đọc theo dòng và dừng NGAY LẬP TỨC khi gặp EXIT_MARKER.
+            // Tránh 100% lỗi treo "quá thời gian" khi tiến trình hệ thống con giữ fd stdout mở!
             val outFuture = ioExecutor.submit(Callable {
-                process.inputStream.bufferedReader().use { it.readText() }
+                val sb = StringBuilder()
+                var exitCode = 0
+                val reader = process.inputStream.bufferedReader()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val trimmed = line.trim()
+                    if (trimmed.startsWith(EXIT_MARKER)) {
+                        exitCode = trimmed.removePrefix(EXIT_MARKER).toIntOrNull() ?: 0
+                        break
+                    }
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(line)
+                }
+                exitCode to sb.toString().trim()
             })
+
             ioExecutor.submit {
                 runCatching { process.errorStream.bufferedReader().use { it.readText() } }
             }
 
-            val rawOutput = try {
+            val (code, cleanOutput) = try {
                 outFuture.get(timeoutSeconds, TimeUnit.SECONDS)
             } catch (_: TimeoutException) {
+                runCatching { process.inputStream.close() }
                 runCatching { process.destroy() }
                 outFuture.cancel(true)
-                return Result.failure(RuntimeException("Lệnh chạy quá thời gian (${timeoutSeconds}s)"))
+                return Result.failure(RuntimeException("Tác vụ hệ thống phản hồi chậm — hãy thử lại sau vài giây"))
             }
 
             ioExecutor.submit {
+                runCatching { process.inputStream.close() }
                 runCatching { process.waitFor() }
                 runCatching { process.destroy() }
-            }
-
-            val lines = rawOutput.lines()
-            val markerIdx = lines.indexOfLast { it.trim().startsWith(EXIT_MARKER) }
-            val code = if (markerIdx >= 0) {
-                lines[markerIdx].trim().removePrefix(EXIT_MARKER).toIntOrNull() ?: 0
-            } else {
-                0
-            }
-            val cleanOutput = if (markerIdx >= 0) {
-                lines.subList(0, markerIdx).joinToString("\n").trim()
-            } else {
-                rawOutput.trim()
             }
 
             val hasPmFailure = checkPmErrors && cleanOutput.lineSequence().any { line ->

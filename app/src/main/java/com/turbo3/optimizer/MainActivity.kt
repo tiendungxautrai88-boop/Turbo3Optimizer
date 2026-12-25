@@ -15,9 +15,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -90,6 +92,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Nạp trạng thái đã lưu ngay lập tức (0ms) để mở lại app không bao giờ phải chờ công tắc bật
+        StateCache.load(this)?.let { cached ->
+            tweakState.value = cached
+        }
+        syncShizukuFlags()
+
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
         Shizuku.addRequestPermissionResultListener(permissionResultListener)
@@ -119,8 +127,8 @@ class MainActivity : ComponentActivity() {
                 val localPackages by localPackagesState
                 val userApps by userAppsState
 
-                LaunchedEffect(granted) {
-                    refreshAll()
+                LaunchedEffect(granted, currentScreen) {
+                    refreshAll(deepScanBloatware = currentScreen == ActiveScreen.BLOATWARE)
                 }
 
                 BackHandler(enabled = currentScreen != ActiveScreen.DASHBOARD) {
@@ -178,7 +186,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenDevOptions = { openSystemAction(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS) },
                                 onDone = { msg ->
                                     showToast(msg, long = true)
-                                    refreshAll()
+                                    refreshAll(deepScanBloatware = true)
                                 }
                             )
 
@@ -196,6 +204,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onRequestPermission = ::promptShizukuOrToast,
                                 onRefreshState = { refreshAll() },
+                                onOptimisticUpdate = ::applyOptimisticTweakState,
                                 onStatusMessage = ::showToast,
                                 onOpenDevOptions = { openSystemAction(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS) },
                                 onOpenGameTurbo = { screenName = ActiveScreen.GAME_TURBO.name },
@@ -338,25 +347,47 @@ class MainActivity : ComponentActivity() {
         return pkgSet to merged
     }
 
-    private fun refreshAll() {
+    private fun applyOptimisticTweakState(transform: (DeviceTweakState) -> DeviceTweakState) {
+        val base = tweakState.value ?: DeviceTweakState()
+        val updated = transform(base)
+        tweakState.value = updated
+        StateCache.save(this, updated)
+    }
+
+    private fun refreshAll(deepScanBloatware: Boolean = false) {
         syncShizukuFlags()
         refreshJob?.cancel()
         refreshJob = lifecycleScope.launch {
-            val (localPkgs, mergedApps) = withContext(Dispatchers.IO) {
-                loadLocalInstalledApps()
+            if (userAppsState.value.isEmpty()) {
+                val (localPkgs, mergedApps) = withContext(Dispatchers.IO) {
+                    loadLocalInstalledApps()
+                }
+                localPackagesState.value = localPkgs
+                userAppsState.value = mergedApps
             }
-            localPackagesState.value = localPkgs
-            userAppsState.value = mergedApps
 
             snapshotState.value = withContext(Dispatchers.IO) {
                 SystemMonitor.readSnapshot(this@MainActivity)
             }
             if (!ShizukuHelper.hasPermission()) return@launch
-            val res = withContext(Dispatchers.IO) { StateChecker.checkState() }
+            val res = withContext(Dispatchers.IO) {
+                StateChecker.checkState(deepScanBloatware = deepScanBloatware)
+            }
             res.fold(
-                onSuccess = { tweakState.value = it },
+                onSuccess = { fresh ->
+                    // Giữ lại frozenPackages đã quét sâu trước đó nếu lần đồng bộ nhanh chỉ quét Joyose
+                    val mergedFrozen = if (deepScanBloatware) {
+                        fresh.frozenPackages
+                    } else {
+                        val prev = tweakState.value?.frozenPackages.orEmpty() - "com.xiaomi.joyose"
+                        prev + fresh.frozenPackages
+                    }
+                    val finalState = fresh.copy(frozenPackages = mergedFrozen)
+                    tweakState.value = finalState
+                    StateCache.save(this@MainActivity, finalState)
+                },
                 onFailure = { err ->
-                    showToast("Lỗi đồng bộ trạng thái: ${err.message}")
+                    showToast("Đồng bộ chậm: ${err.message}")
                 }
             )
         }
@@ -1148,12 +1179,13 @@ private fun GameTurboProSheet(
     val colors = TurboColors
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    var selectedMode by rememberSaveable { mutableStateOf(GameProfileMode.COOL_SMOOTH.name) }
+    var selectedMode by rememberSaveable { mutableStateOf(GameProfileMode.GOLDEN_90_COOL.name) }
     var blockNotifDnd by rememberSaveable { mutableStateOf(false) }
+    var optimize4g5gPing by rememberSaveable { mutableStateOf(true) }
     var showAllUserApps by rememberSaveable { mutableStateOf(false) }
 
     val currentMode = runCatching { GameProfileMode.valueOf(selectedMode) }
-        .getOrDefault(GameProfileMode.COOL_SMOOTH)
+        .getOrDefault(GameProfileMode.GOLDEN_90_COOL)
 
     val gameCandidates = remember(userApps, showAllUserApps) {
         val installedGames = userApps.filter { it.isGame }
@@ -1236,16 +1268,23 @@ private fun GameTurboProSheet(
                 }
             }
 
-            // Tùy chọn phụ: Chống làm phiền + Hạ nhiệt nhanh + Lọc mọi app
+            // Tùy chọn phụ: Ổn định 4G/5G + Chống làm phiền + Lọc mọi app + Hạ nhiệt
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilterChip(
+                    selected = optimize4g5gPing,
+                    onClick = { optimize4g5gPing = !optimize4g5gPing },
+                    label = { Text("Ping 4G/5G Mát") }
+                )
+                FilterChip(
                     selected = blockNotifDnd,
                     onClick = { blockNotifDnd = !blockNotifDnd },
-                    label = { Text("Chặn TB khi chơi") }
+                    label = { Text("Chặn TB") }
                 )
                 FilterChip(
                     selected = showAllUserApps,
@@ -1265,8 +1304,7 @@ private fun GameTurboProSheet(
                             busy = false
                             onDone(r.getOrElse { "Lỗi hạ nhiệt: ${it.message}" })
                         }
-                    },
-                    modifier = Modifier.weight(1f)
+                    }
                 ) {
                     Text("❄️ Hạ nhiệt")
                 }
@@ -1312,7 +1350,8 @@ private fun GameTurboProSheet(
                                                 TurboCommands.applyGameTurboProfile(
                                                     packages = listOf(game.packageName),
                                                     mode = currentMode,
-                                                    enableDnd = blockNotifDnd
+                                                    enableDnd = blockNotifDnd,
+                                                    optimize4g5gPing = optimize4g5gPing
                                                 )
                                             }
                                             busy = false
@@ -1353,7 +1392,12 @@ private fun GameTurboProSheet(
                         scope.launch {
                             busy = true
                             val r = withContext(Dispatchers.IO) {
-                                TurboCommands.applyGameTurboProfile(chosen, currentMode, blockNotifDnd)
+                                TurboCommands.applyGameTurboProfile(
+                                    packages = chosen,
+                                    mode = currentMode,
+                                    enableDnd = blockNotifDnd,
+                                    optimize4g5gPing = optimize4g5gPing
+                                )
                             }
                             busy = false
                             r.fold(

@@ -25,10 +25,13 @@ object ResetManager {
             "Hiệu ứng chuyển cảnh (1.0x)" to {
                 TurboCommands.setFastAnimations(false)
             },
-            "RAM ảo & Pin / Làm mát" to {
+            "RAM ảo & Pin / Làm mát / 4G-5G" to {
                 TurboCommands.setVirtualRamDisabled(false)
                 TurboCommands.setCoolDailyMode(false)
                 TurboCommands.setDeepBatterySaverMode(false)
+                TurboCommands.setMobile4g5gCoolMode(false)
+                TurboCommands.setDisplayGpuCoolMode(false)
+                TurboCommands.setChargingCoolGuard(false)
             },
             "Game Turbo Pro" to {
                 TurboCommands.resetGameTurboProfiles(GameAppsList.presets.map { it.packageName })
