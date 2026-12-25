@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import com.turbo3.optimizer.core.AutoRamCleaner
 import com.turbo3.optimizer.core.ShizukuHelper
 import com.turbo3.optimizer.core.TurboCommands
 import com.turbo3.optimizer.data.*
@@ -97,6 +98,11 @@ class MainActivity : ComponentActivity() {
             tweakState.value = cached
         }
         syncShizukuFlags()
+
+        // Khởi động lại lịch canh ngưỡng RAM tự động nếu người dùng đã bật từ trước
+        if (AutoRamCleaner.getStatus(this).enabled) {
+            AutoRamCleaner.schedulePeriodicCheck(this)
+        }
 
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
@@ -390,6 +396,28 @@ class MainActivity : ComponentActivity() {
                     showToast("Đồng bộ chậm: ${err.message}")
                 }
             )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val autoRam = AutoRamCleaner.getStatus(this)
+        if (autoRam.enabled && ShizukuHelper.hasPermission()) {
+            AutoRamCleaner.checkAndCleanIfNeeded(
+                context = applicationContext,
+                thresholdPercent = autoRam.threshold.percent,
+                forceClean = false
+            ) { freedMsg ->
+                if (freedMsg != null) {
+                    runOnUiThread {
+                        lifecycleScope.launch {
+                            snapshotState.value = withContext(Dispatchers.IO) {
+                                SystemMonitor.readSnapshot(this@MainActivity)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

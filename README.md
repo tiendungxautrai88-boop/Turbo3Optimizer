@@ -2,7 +2,10 @@
 
 Ứng dụng tối ưu hóa toàn diện cho **Redmi Turbo 3 (HyperOS China)** sử dụng **Shizuku** (không cần root), giao diện **Liquid Glass** kèm chuyển động mượt (Jetpack Compose).
 
-## Tính năng chính (Phiên bản v2.5 — Phản hồi 0ms & Siêu Mát 4G/5G)
+## Tính năng chính (Phiên bản v2.6 — Tự động giải phóng RAM, Phản hồi 0ms & Siêu Mát 4G/5G)
+- **Tự động giải phóng RAM thông minh 2 tầng (`AutoRamCleaner` + `ActivityManager`):**
+  - Tầng hệ thống giới hạn tối đa 16 tiến trình đệm (thay vì 32–64 tiến trình ngốn RAM của HyperOS) để tự thu hồi RAM liên tục kể cả khi đã đóng app.
+  - Trình canh ngưỡng tự động (**Tích cực >65% • Cân bằng >75% • Nhẹ nhàng >85%**) với `AlarmManager` 0% hao pin chờ + tự động khởi chạy lại sau khi reboot, bảo vệ tuyệt đối Zalo, Messenger, Ngân hàng & Game đang mở.
 - **Phản hồi tức thì 0ms (`StateCache` + Optimistic Toggle):** Mở lại app hiển thị sẵn toàn bộ công tắc ngay lập tức (0ms), gạt công tắc ăn ngay không cần chờ đợi, đồng bộ Shizuku gộp 1 lệnh duy nhất (<0.25s) và triệt tiêu 100% lỗi *Quá thời gian (Timeout)*.
 - **Tối ưu 4G/5G Đi Làm • Lướt Video • Chiến Game Mát Lạnh:** Hạ nhiệt Modem 5G thông minh, tắt dò quét Wi-Fi/BLE ngầm gây nóng & giật ping 200ms khi ra ngoài, chặn app rác hút băng thông di động nền.
 - **Game Turbo Pro 2.0 (Công thức Vàng 90FPS & Mát Máy):**

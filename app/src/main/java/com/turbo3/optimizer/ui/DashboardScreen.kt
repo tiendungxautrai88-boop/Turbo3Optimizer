@@ -20,9 +20,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.turbo3.optimizer.InstalledAppItem
+import com.turbo3.optimizer.core.AutoRamCleaner
+import com.turbo3.optimizer.core.AutoRamThreshold
 import com.turbo3.optimizer.core.ResetManager
 import com.turbo3.optimizer.core.ShizukuHelper
 import com.turbo3.optimizer.core.TurboCommands
@@ -58,9 +61,11 @@ fun DashboardScreen(
     onOpenBloatware: () -> Unit
 ) {
     val colors = TurboColors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var autoRamStatus by remember { mutableStateOf(AutoRamCleaner.getStatus(context)) }
 
     val infiniteTransition = rememberInfiniteTransition(label = "liquidBg")
     val shift by infiniteTransition.animateFloat(
@@ -147,7 +152,11 @@ fun DashboardScreen(
                 Button(
                     onClick = {
                         showResetConfirm = false
-                        runAction("Khôi phục mặc định") { ResetManager.resetAll(restoreBloatware = false) }
+                        autoRamStatus = autoRamStatus.copy(enabled = false)
+                        runAction("Khôi phục mặc định") {
+                            AutoRamCleaner.setEnabled(context, false)
+                            ResetManager.resetAll(restoreBloatware = false)
+                        }
                     }
                 ) {
                     Text("Reset chuẩn")
@@ -158,7 +167,11 @@ fun DashboardScreen(
                     TextButton(
                         onClick = {
                             showResetConfirm = false
-                            runAction("Khôi phục toàn bộ + Bloatware") { ResetManager.resetAll(restoreBloatware = true) }
+                            autoRamStatus = autoRamStatus.copy(enabled = false)
+                            runAction("Khôi phục toàn bộ + Bloatware") {
+                                AutoRamCleaner.setEnabled(context, false)
+                                ResetManager.resetAll(restoreBloatware = true)
+                            }
                         }
                     ) {
                         Text("Bật lại cả Bloatware")
@@ -188,7 +201,7 @@ fun DashboardScreen(
                 ) {
                     Column {
                         Text(
-                            text = "TỐI ƯU HÓA TURBO 3 • v2.5",
+                            text = "TỐI ƯU HÓA TURBO 3 • v2.6",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = colors.text
@@ -729,7 +742,123 @@ fun DashboardScreen(
             }
 
             item {
-                SectionLabel("TỐI ƯU ROM, BỘ NHỚ ĐỆM & TIẾT KIỆM PIN")
+                SectionLabel("TỐI ƯU ROM, TỰ ĐỘNG DỌN RAM & TIẾT KIỆM PIN")
+            }
+
+            // Khối Tự động giải phóng RAM thông minh (2 tầng: Hệ thống + Canh ngưỡng tự động)
+            item {
+                val usedRamPct = snapshot?.let {
+                    val total = it.totalRamMb.coerceAtLeast(1L)
+                    (((total - it.availableRamMb) * 100L) / total).toInt().coerceIn(0, 100)
+                }
+                val lastInfo = if (autoRamStatus.lastFreedMb > 0L) {
+                    " • Gần nhất: +${autoRamStatus.lastFreedMb} MB (${autoRamStatus.lastCleanTimeText})"
+                } else ""
+
+                GlassCard(
+                    borderColor = if (autoRamStatus.enabled) colors.accent.copy(alpha = 0.6f) else colors.glassBorder
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = "🚀 Tự động giải phóng RAM thông minh",
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.text
+                                )
+                                Text(
+                                    text = "Đang dùng: ${usedRamPct?.let { "$it%" } ?: "--"}$lastInfo • Bảo vệ 100% Zalo, Messenger & Game đang mở",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.subtext
+                                )
+                            }
+                            Switch(
+                                checked = autoRamStatus.enabled,
+                                onCheckedChange = { checked ->
+                                    if (!ShizukuHelper.hasPermission()) {
+                                        onRequestPermission()
+                                        return@Switch
+                                    }
+                                    autoRamStatus = autoRamStatus.copy(enabled = checked)
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            AutoRamCleaner.setEnabled(context, checked)
+                                        }
+                                        autoRamStatus = AutoRamCleaner.getStatus(context)
+                                        res.fold(
+                                            onSuccess = {
+                                                onStatusMessage(it)
+                                                onRefreshState()
+                                            },
+                                            onFailure = { err ->
+                                                autoRamStatus = autoRamStatus.copy(enabled = !checked)
+                                                onStatusMessage("Tự động dọn RAM lỗi: ${err.message}")
+                                            }
+                                        )
+                                    }
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AutoRamThreshold.entries.forEach { th ->
+                                val isSel = autoRamStatus.threshold == th
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = {
+                                        AutoRamCleaner.setThreshold(context, th)
+                                        autoRamStatus = autoRamStatus.copy(threshold = th)
+                                        onStatusMessage("Ngưỡng tự dọn RAM: ${th.labelVi}")
+                                    },
+                                    label = { Text(th.labelVi) }
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                if (!ShizukuHelper.hasPermission()) {
+                                    onRequestPermission()
+                                    return@Button
+                                }
+                                scope.launch {
+                                    busy = true
+                                    val res = withContext(Dispatchers.IO) {
+                                        AutoRamCleaner.freeRamNow(context)
+                                    }
+                                    busy = false
+                                    autoRamStatus = AutoRamCleaner.getStatus(context)
+                                    res.fold(
+                                        onSuccess = {
+                                            onStatusMessage(it)
+                                            onRefreshState()
+                                        },
+                                        onFailure = { err ->
+                                            onStatusMessage("Dọn RAM lỗi: ${err.message}")
+                                        }
+                                    )
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Giải phóng RAM ngay lập tức")
+                        }
+                    }
+                }
             }
 
             item {

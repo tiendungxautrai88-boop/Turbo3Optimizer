@@ -27,6 +27,7 @@ object ResetManager {
             },
             "RAM ảo & Pin / Làm mát / 4G-5G" to {
                 TurboCommands.setVirtualRamDisabled(false)
+                TurboCommands.setSystemAutoRamTrim(false)
                 TurboCommands.setCoolDailyMode(false)
                 TurboCommands.setDeepBatterySaverMode(false)
                 TurboCommands.setMobile4g5gCoolMode(false)
